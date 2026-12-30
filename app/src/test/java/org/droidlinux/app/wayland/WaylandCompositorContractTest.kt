@@ -68,4 +68,23 @@ class WaylandCompositorContractTest {
         WaylandCompositor.setClipboardListener(null)
         WaylandCompositor.setTextInputListener(null)
     }
+
+    @Test
+    fun compositorHostAndInputSinkDoNotCrashBeforeNativeLibraryLoads() {
+        org.junit.Assert.assertFalse(WaylandCompositor.isLoaded())
+        // Regression guard for UnsatisfiedLinkError: nativeFrameTimeline when onResume() runs before surfaceCreated()
+        CompositorHost.resumeVsync()
+        CompositorHost.resizeOutput(1280, 720, 1)
+        CompositorHost.detachSurface()
+        CompositorHost.stop()
+
+        NativeWaylandInputSink.sendKey(30, true, 0)
+        NativeWaylandInputSink.sendPointer(WaylandCompositor.PTR_MOTION, 10, 20, 0)
+        NativeWaylandInputSink.sendScroll(0.0, 10.0)
+        NativeWaylandInputSink.sendTouch(WaylandCompositor.TOUCH_DOWN, 0, 5.0, 5.0)
+        NativeWaylandInputSink.sendPen(WaylandCompositor.PEN_HOVER, 5.0, 5.0, 0.5f, 0)
+        NativeWaylandInputSink.setClipboard("hello".toByteArray())
+        NativeWaylandInputSink.commitText("hi")
+        NativeWaylandInputSink.deleteSurroundingText(1, 0)
+    }
 }

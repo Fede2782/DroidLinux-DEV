@@ -110,6 +110,7 @@ class SettingsScreenUiTest {
         val manifest = manifestCandidates.first { it.isFile }.readText()
         assertTrue(manifest.contains("android.intent.action.APPLICATION_PREFERENCES"))
         assertTrue(manifest.contains("android.app.shortcuts"))
+        assertTrue(manifest.contains("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"))
 
         val shortcutsCandidates = listOf(
             File("app/src/main/res/xml/shortcuts.xml"),

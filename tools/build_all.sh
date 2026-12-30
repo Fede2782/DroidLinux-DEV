@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # DroidLinux - Deterministic all-in-one build pipeline (Stages 1..6) with
-# content-addressed local stage caching and GPL-3.0 Corresponding Source emission.
+# content-addressed local stage caching, rootless Podman (Fedora SELinux) & Docker
+# support, and GPL-3.0 Corresponding Source emission.
 #
 # Usage:
-#   tools/build_all.sh [--smoke] [--variant debug|release] [--gpl-source]
+#   tools/build_all.sh [--smoke] [--variant debug|release] [--stage-assets|--no-stage-assets]
+#                      [--skip-rootfs] [--gpl-source]
 #
 # Copyright (C) 2026 DroidLinux Contributors
 # Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).
@@ -15,21 +17,34 @@ CACHE_DIR=${DROIDLINUX_BUILD_CACHE:-"${HOME}/.cache/droidlinux-build"}
 SMOKE=0
 VARIANT=debug
 EMIT_GPL_SOURCE=0
+STAGE_ASSETS=""
+SKIP_ROOTFS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --smoke) SMOKE=1; shift ;;
     --variant) VARIANT=${2:?missing variant}; shift 2 ;;
+    --stage-assets) STAGE_ASSETS=1; shift ;;
+    --no-stage-assets) STAGE_ASSETS=0; shift ;;
+    --skip-rootfs) SKIP_ROOTFS=1; shift ;;
     --gpl-source) EMIT_GPL_SOURCE=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+# Default: full runs stage custom .debs + rootfs into the APK; --smoke keeps assets clean unless --stage-assets is passed.
+if [[ -z "$STAGE_ASSETS" ]]; then
+  STAGE_ASSETS=${DROIDLINUX_STAGE_APT_ASSETS:-$([[ "$SMOKE" -eq 1 ]] && echo 0 || echo 1)}
+fi
+BUILD_ROOTFS=${DROIDLINUX_BUILD_ROOTFS:-$([[ "$SMOKE" -eq 0 && "$SKIP_ROOTFS" -eq 0 ]] && echo 1 || echo 0)}
 
 case "$VARIANT" in
   debug) GRADLE_TASK="assembleDebug"; TEST_TASK="testDebugUnitTest" ;;
   release) GRADLE_TASK="assembleRelease"; TEST_TASK="testReleaseUnitTest" ;;
   *) echo "Variant must be debug or release" >&2; exit 2 ;;
 esac
+
+. "$REPO_ROOT/tools/container_engine.sh"
 
 export APP_VERSION_CODE=${APP_VERSION_CODE:-$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' "$REPO_ROOT/app/build.gradle.kts" | head -n 1)}
 export APP_VERSION_NAME=${APP_VERSION_NAME:-$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' "$REPO_ROOT/app/build.gradle.kts" | head -n 1)}
@@ -79,13 +94,21 @@ save_step() {
   echo "[$stage] cached ($hash)"
 }
 
+CONTAINER_ENGINE=$(detect_container_engine || true)
+if [[ -n "$CONTAINER_ENGINE" ]]; then
+  echo "== Container engine: $CONTAINER_ENGINE (image: $DROIDLINUX_UBUNTU_IMAGE) =="
+elif [[ "$SMOKE" -eq 0 ]]; then
+  echo "Warning: Neither podman nor docker found; falling back to --meta-only Stage 1 (no full Mesa/KWin/rootfs build)." >&2
+fi
+
 STAGE_WORK=$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-pipeline.XXXXXX")
 trap 'rm -rf "$STAGE_WORK"' EXIT
 
 # --- Stage 1: Custom Ubuntu 26.04 arm64 .deb repository ---
 STAGE1_OUT="$STAGE_WORK/apt-repo"
-STAGE1_MODE=$([[ "$SMOKE" -eq 1 ]] && echo "meta" || echo "full")
+STAGE1_MODE=$([[ "$SMOKE" -eq 1 || -z "$CONTAINER_ENGINE" ]] && echo "meta" || echo "full")
 STAGE1_HASH=$(inputs_hash "stage1-$STAGE1_MODE" \
+  tools/container_engine.sh \
   tools/ubuntu/build-debs.sh \
   tools/ubuntu/apt \
   tools/ubuntu/patches \
@@ -96,27 +119,26 @@ STAGE1_HASH=$(inputs_hash "stage1-$STAGE1_MODE" \
 
 if ! restore_step "stage1-$STAGE1_MODE" "$STAGE1_HASH" "$STAGE1_OUT"; then
   mkdir -p "$STAGE1_OUT"
-  if [[ "$SMOKE" -eq 1 ]]; then
+  if [[ "$STAGE1_MODE" == "meta" ]]; then
     "$REPO_ROOT/tools/ubuntu/build-debs.sh" --meta-only "$STAGE1_OUT"
-  elif command -v docker >/dev/null 2>&1; then
-    docker run --rm --platform linux/arm64 \
+  else
+    run_arm64_container 0 \
       -e APP_VERSION_CODE="$APP_VERSION_CODE" \
       -e APP_VERSION_NAME="$APP_VERSION_NAME" \
       -e DROIDLINUX_IN_UBUNTU_CONTAINER=1 \
       -v "$REPO_ROOT:/src:ro" \
       -v "$STAGE1_OUT:/out" \
-      ubuntu:26.04 /src/tools/ubuntu/build-debs.sh /out
-  else
-    echo "Docker unavailable; falling back to --meta-only Stage 1 build." >&2
-    "$REPO_ROOT/tools/ubuntu/build-debs.sh" --meta-only "$STAGE1_OUT"
+      -- /src/tools/ubuntu/build-debs.sh /out
   fi
   save_step "stage1-$STAGE1_MODE" "$STAGE1_HASH" "$STAGE1_OUT"
 fi
 
-# --- Stage 4 (Full mode only): Ubuntu 26.04 + KDE Plasma 6 rootfs ---
-if [[ "$SMOKE" -eq 0 && "${DROIDLINUX_BUILD_ROOTFS:-0}" == "1" ]]; then
+# --- Stage 4: Ubuntu 26.04 + KDE Plasma 6 Wayland rootfs (.tar.zst) ---
+STAGE4_OUT=""
+if [[ "$BUILD_ROOTFS" -eq 1 && -n "$CONTAINER_ENGINE" ]]; then
   STAGE4_OUT="$STAGE_WORK/rootfs"
   STAGE4_HASH=$(inputs_hash "stage4-rootfs-$STAGE1_HASH" \
+    tools/container_engine.sh \
     tools/ubuntu/build.sh \
     tools/ubuntu/base.env \
     tools/ubuntu/packages-runtime.txt \
@@ -125,22 +147,28 @@ if [[ "$SMOKE" -eq 0 && "${DROIDLINUX_BUILD_ROOTFS:-0}" == "1" ]]; then
     tools/ubuntu/proc)
   if ! restore_step "stage4-rootfs" "$STAGE4_HASH" "$STAGE4_OUT"; then
     mkdir -p "$STAGE4_OUT"
-    docker run --rm --privileged --platform linux/arm64 \
+    run_arm64_container 1 \
       -v "$REPO_ROOT:/src:ro" \
       -v "$STAGE1_OUT:/apt-repo:ro" \
       -v "$STAGE4_OUT:/out" \
-      ubuntu:26.04 /src/tools/ubuntu/build.sh /apt-repo /out
+      -- /src/tools/ubuntu/build.sh /apt-repo /out
     save_step "stage4-rootfs" "$STAGE4_HASH" "$STAGE4_OUT"
   fi
-  mkdir -p "$REPO_ROOT/app/src/main/assets/rootfs"
-  cp -f "$STAGE4_OUT/ubuntu-26.04-kde-arm64.tar.zst"* "$REPO_ROOT/app/src/main/assets/rootfs/"
 fi
 
-# --- Stage 5: Stage local APT repo into app/src/main/assets/apt-repo ---
-if [[ "${DROIDLINUX_STAGE_APT_ASSETS:-0}" == "1" ]]; then
+# --- Stage 5: Stage local APT repo & rootfs into app/src/main/assets/ ---
+if [[ "$STAGE_ASSETS" -eq 1 ]]; then
   rm -rf "$REPO_ROOT/app/src/main/assets/apt-repo"
   mkdir -p "$REPO_ROOT/app/src/main/assets/apt-repo"
   cp -a "$STAGE1_OUT/." "$REPO_ROOT/app/src/main/assets/apt-repo/"
+  echo "== Staged $(ls -1 "$REPO_ROOT/app/src/main/assets/apt-repo/"*.deb 2>/dev/null | wc -l) .deb(s) into app/src/main/assets/apt-repo/ =="
+
+  if [[ -n "$STAGE4_OUT" && -f "$STAGE4_OUT/ubuntu-26.04-kde-arm64.tar.zst" ]]; then
+    rm -rf "$REPO_ROOT/app/src/main/assets/rootfs"
+    mkdir -p "$REPO_ROOT/app/src/main/assets/rootfs"
+    cp -f "$STAGE4_OUT/ubuntu-26.04-kde-arm64.tar.zst"* "$REPO_ROOT/app/src/main/assets/rootfs/"
+    echo "== Staged ubuntu-26.04-kde-arm64.tar.zst into app/src/main/assets/rootfs/ =="
+  fi
 fi
 
 # --- Stage 6: Gradle Assemble, Unit Tests, APK Asset/16 KiB Validation ---

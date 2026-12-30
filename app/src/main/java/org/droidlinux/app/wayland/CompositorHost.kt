@@ -32,50 +32,52 @@ interface WaylandInputSink {
 }
 
 object NativeWaylandInputSink : WaylandInputSink {
+    private fun ready(): Boolean = WaylandCompositor.isLoaded() && WaylandCompositor.nativeIsRunning()
+
     override fun sendKey(evdevCode: Int, pressed: Boolean, modifiers: Int) {
-        if (WaylandCompositor.nativeIsRunning()) {
+        if (ready()) {
             WaylandCompositor.nativeSendKey(evdevCode, pressed, modifiers)
         }
     }
 
     override fun sendPointer(action: Int, x: Int, y: Int, button: Int) {
-        if (WaylandCompositor.nativeIsRunning()) {
+        if (ready()) {
             WaylandCompositor.nativeSendPointer(action, x, y, button)
         }
     }
 
     override fun sendScroll(dx: Double, dy: Double, discreteX: Int, discreteY: Int) {
-        if (WaylandCompositor.nativeIsRunning()) {
+        if (ready()) {
             WaylandCompositor.nativeSendScroll(dx, dy, discreteX, discreteY)
         }
     }
 
     override fun sendTouch(action: Int, pointerId: Int, x: Double, y: Double) {
-        if (WaylandCompositor.nativeIsRunning()) {
+        if (ready()) {
             WaylandCompositor.nativeSendTouch(action, pointerId, x, y)
         }
     }
 
     override fun sendPen(action: Int, x: Double, y: Double, pressure: Float, buttons: Int) {
-        if (WaylandCompositor.nativeIsRunning()) {
+        if (ready()) {
             WaylandCompositor.nativeSendPen(action, x, y, pressure, buttons)
         }
     }
 
     override fun setClipboard(utf8: ByteArray) {
-        if (WaylandCompositor.nativeIsRunning()) {
+        if (ready()) {
             WaylandCompositor.nativeSetClipboard(utf8)
         }
     }
 
     override fun commitText(text: String) {
-        if (WaylandCompositor.nativeIsRunning()) {
+        if (ready()) {
             WaylandCompositor.nativeCommitText(text)
         }
     }
 
     override fun deleteSurroundingText(beforeBytes: Int, afterBytes: Int) {
-        if (WaylandCompositor.nativeIsRunning()) {
+        if (ready()) {
             WaylandCompositor.nativeDeleteSurroundingText(beforeBytes, afterBytes)
         }
     }
@@ -155,7 +157,7 @@ object CompositorHost {
         lastWidth = width
         lastHeight = height
         lastScale = scale.coerceAtLeast(1)
-        if (started && WaylandCompositor.nativeIsRunning()) {
+        if (started && WaylandCompositor.isLoaded() && WaylandCompositor.nativeIsRunning()) {
             WaylandCompositor.nativeResizeOutput(lastWidth, lastHeight, lastScale)
         }
     }
@@ -163,7 +165,7 @@ object CompositorHost {
     @Synchronized
     fun detachSurface() {
         pauseVsync()
-        if (started && WaylandCompositor.nativeIsRunning()) {
+        if (started && WaylandCompositor.isLoaded() && WaylandCompositor.nativeIsRunning()) {
             WaylandCompositor.nativeSetSurface(null, 0, 0)
         }
     }
@@ -171,7 +173,7 @@ object CompositorHost {
     @Synchronized
     fun stop() {
         pauseVsync()
-        if (started) {
+        if (started && WaylandCompositor.isLoaded()) {
             WaylandCompositor.nativeStop()
             started = false
         }
@@ -179,6 +181,7 @@ object CompositorHost {
 
     fun resumeVsync() {
         if (vsyncRunning) return
+        if (!started || !WaylandCompositor.isLoaded() || !WaylandCompositor.nativeIsRunning()) return
         vsyncRunning = true
         val gen = ++vsyncGeneration
         vsyncHandler.post { postVsync(gen) }
@@ -194,6 +197,10 @@ object CompositorHost {
         // minSdk = 35 guarantees Choreographer.postVsyncCallback (API 33+)
         choreographer.postVsyncCallback { data ->
             if (generation != vsyncGeneration || !vsyncRunning) return@postVsyncCallback
+            if (!started || !WaylandCompositor.isLoaded() || !WaylandCompositor.nativeIsRunning()) {
+                vsyncRunning = false
+                return@postVsyncCallback
+            }
             val timelines = data.frameTimelines
             val preferred = data.preferredFrameTimeline
             val period = if (timelines.size > 1) {

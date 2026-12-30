@@ -155,4 +155,15 @@ class PackageUpdateManagerTest {
             assertFalse("Unexpected gaming/VR bloat package: $pkg", allPkgs.contains(pkg))
         }
     }
+
+    @Test
+    fun containerEngineSupportsPodmanFedoraSeLinuxAndQualifiedUbuntuImage() {
+        val candidates = listOf(File("tools/container_engine.sh"), File("../tools/container_engine.sh"))
+        val script = candidates.first { it.isFile }.readText()
+        assertTrue(script.contains("podman"))
+        assertTrue(script.contains("docker"))
+        assertTrue(script.contains("docker.io/library/ubuntu:26.04"))
+        assertTrue(script.contains("--security-opt label=disable"))
+        assertTrue(script.contains("qemu-user-static-aarch64"))
+    }
 }

@@ -16,6 +16,12 @@ UBUNTU_DIR="$REPO_ROOT/tools/ubuntu"
 . "$UBUNTU_DIR/base.env"
 
 mkdir -p "$OUT_DIR"
+if ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y --no-install-recommends curl ca-certificates zstd tar coreutils
+fi
+
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-rootfs.XXXXXX")
 trap 'rm -rf "$WORK_DIR"' EXIT
 

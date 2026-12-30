@@ -50,11 +50,19 @@ import java.io.File
 class SetupActivity : ComponentActivity() {
     private lateinit var prefs: SetupPrefs
     private var uiState by mutableStateOf(SetupWizardUiState())
+    private var pendingBatteryPromptAfterPerms = false
 
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         refreshPermissions()
+        if (pendingBatteryPromptAfterPerms) {
+            pendingBatteryPromptAfterPerms = false
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                requestBatteryOptimizationExemption()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,6 +82,7 @@ class SetupActivity : ComponentActivity() {
                         }
                     },
                     onRequestAllPermissions = {
+                        pendingBatteryPromptAfterPerms = true
                         permissionsLauncher.launch(
                             arrayOf(
                                 Manifest.permission.RECORD_AUDIO,
@@ -123,11 +132,30 @@ class SetupActivity : ComponentActivity() {
 
     @SuppressLint("BatteryLife")
     private fun requestBatteryOptimizationExemption() {
-        runCatching {
-            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:$packageName")
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm?.isIgnoringBatteryOptimizations(packageName) == true) {
+            refreshPermissions()
+            return
+        }
+        val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        val launchedDirect = runCatching {
+            startActivity(directIntent)
+            true
+        }.getOrDefault(false)
+        if (!launchedDirect) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }.onFailure {
+                runCatching {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                    )
+                }
             }
-            startActivity(intent)
         }
     }
 

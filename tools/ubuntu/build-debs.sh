@@ -153,14 +153,29 @@ build_meta_deb "droidlinux-desktop" "1.0+droidlinux${APP_VERSION_CODE}" \
 
 if [[ "$META_ONLY" -eq 0 ]]; then
   echo "== Full source .deb builds (Mesa PanVK-kbase/Zink, KWin, Xwayland, Mali compat, Camera) =="
-  if [[ -f /.dockerenv ]] || [[ "${DROIDLINUX_IN_UBUNTU_CONTAINER:-0}" == "1" ]]; then
-    # Inside ubuntu:26.04 arm64 container: compile guest camera & Mali compat packages
-    make -C "$REPO_ROOT/tools/camera/droidlinux-camd"
-    make -C "$REPO_ROOT/tools/camera/v4l2-shim"
+  if [[ -f /.dockerenv ]] || [[ -f /run/.containerenv ]] || [[ "${DROIDLINUX_IN_UBUNTU_CONTAINER:-0}" == "1" ]]; then
+    export DEBIAN_FRONTEND=noninteractive
+    # Enable deb-src in Ubuntu 26.04 DEB822 ubuntu.sources so apt-get source/build-dep works out of the box
+    if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+      sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources || true
+    fi
+    apt-get update
+    apt-get install -y --no-install-recommends \
+      build-essential ca-certificates devscripts dpkg-dev debhelper fakeroot \
+      pkg-config python3 patch quilt libpipewire-0.3-dev libspa-0.2-dev
+
+    # Copy read-only /src tools into writable container scratch before running make
+    SRC_WORK="$WORK_DIR/src-tools"
+    mkdir -p "$SRC_WORK/app/src/main/cpp" "$SRC_WORK/tools"
+    cp -a "$REPO_ROOT/app/src/main/cpp/camera" "$SRC_WORK/app/src/main/cpp/"
+    cp -a "$REPO_ROOT/tools/camera" "$SRC_WORK/tools/"
+
+    make -C "$SRC_WORK/tools/camera/droidlinux-camd"
+    make -C "$SRC_WORK/tools/camera/v4l2-shim"
     CAM_STAGE="$WORK_DIR/droidlinux-camera"
     mkdir -p "$CAM_STAGE/DEBIAN" "$CAM_STAGE/usr/local/bin" "$CAM_STAGE/usr/local/lib"
-    cp "$REPO_ROOT/tools/camera/droidlinux-camd/droidlinux-camd" "$CAM_STAGE/usr/local/bin/"
-    cp "$REPO_ROOT/tools/camera/v4l2-shim/libv4l2_droidlinux.so" "$CAM_STAGE/usr/local/lib/"
+    cp "$SRC_WORK/tools/camera/droidlinux-camd/droidlinux-camd" "$CAM_STAGE/usr/local/bin/"
+    cp "$SRC_WORK/tools/camera/v4l2-shim/libv4l2_droidlinux.so" "$CAM_STAGE/usr/local/lib/"
     cat > "$CAM_STAGE/DEBIAN/control" <<EOF
 Package: droidlinux-camera
 Version: 1.0+droidlinux${APP_VERSION_CODE}
@@ -171,41 +186,43 @@ Description: DroidLinux PipeWire virtual camera daemon and V4L2 preload shim
 EOF
     dpkg-deb --root-owner-group --build "$CAM_STAGE" "$OUT_DIR/droidlinux-camera_1.0+droidlinux${APP_VERSION_CODE}_arm64.deb"
 
-    # Build Mesa, KWin, and Xwayland source packages with DroidLinux patches if apt-src/deb-src enabled
-    if command -v dpkg-buildpackage >/dev/null 2>&1 && grep -qE '^deb-src ' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null; then
-      for src_pkg in mesa kwin xwayland; do
-        PKG_WORK="$WORK_DIR/src-$src_pkg"
-        mkdir -p "$PKG_WORK"
-        (
-          cd "$PKG_WORK"
-          apt-get source "$src_pkg"
-          SRC_DIR=$(find . -maxdepth 1 -mindepth 1 -type d | head -n 1)
-          cd "$SRC_DIR"
-          case "$src_pkg" in
-            mesa)
-              for p in "$REPO_ROOT/tools/ubuntu/patches/mesa/"*.patch "$REPO_ROOT/tools/mali-xwayland/"mesa-*.patch; do
-                [[ -f "$p" ]] && patch -p1 < "$p"
-              done
-              ;;
-            kwin)
-              for p in "$REPO_ROOT/tools/ubuntu/patches/kwin/"*.patch; do
-                [[ -f "$p" ]] && patch -p1 < "$p"
-              done
-              ;;
-            xwayland)
-              for p in "$REPO_ROOT/tools/mali-xwayland/"xwayland-*.patch; do
-                [[ -f "$p" ]] && patch -p1 < "$p"
-              done
-              ;;
-          esac
-          dch --local "+droidlinux${APP_VERSION_CODE}" --distribution resolute "DroidLinux ${APP_VERSION_NAME} build ${APP_VERSION_CODE}"
-          DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -uc -us -j"$(nproc)"
-          cp -f ../*.deb "$OUT_DIR/"
-        )
-      done
-    else
-      echo "Note: deb-src / dpkg-buildpackage unavailable; skipping upstream Mesa/KWin/Xwayland rebuild." >&2
-    fi
+    # Build Mesa, KWin, and Xwayland source packages with DroidLinux patches
+    for src_pkg in mesa kwin xwayland; do
+      if ! apt-cache showsrc "$src_pkg" >/dev/null 2>&1; then
+        echo "Warning: deb-src entry for $src_pkg unavailable; skipping $src_pkg rebuild." >&2
+        continue
+      fi
+      echo "== Building patched $src_pkg (+droidlinux${APP_VERSION_CODE}) =="
+      apt-get build-dep -y "$src_pkg"
+      PKG_WORK="$WORK_DIR/src-$src_pkg"
+      mkdir -p "$PKG_WORK"
+      (
+        cd "$PKG_WORK"
+        apt-get source "$src_pkg"
+        SRC_DIR=$(find . -maxdepth 1 -mindepth 1 -type d | head -n 1)
+        cd "$SRC_DIR"
+        case "$src_pkg" in
+          mesa)
+            for p in "$REPO_ROOT/tools/ubuntu/patches/mesa/"*.patch "$REPO_ROOT/tools/mali-xwayland/"mesa-*.patch; do
+              [[ -f "$p" ]] && patch -p1 --forward < "$p" || true
+            done
+            ;;
+          kwin)
+            for p in "$REPO_ROOT/tools/ubuntu/patches/kwin/"*.patch; do
+              [[ -f "$p" ]] && patch -p1 --forward < "$p" || true
+            done
+            ;;
+          xwayland)
+            for p in "$REPO_ROOT/tools/mali-xwayland/"xwayland-*.patch; do
+              [[ -f "$p" ]] && patch -p1 --forward < "$p" || true
+            done
+            ;;
+        esac
+        dch --local "+droidlinux${APP_VERSION_CODE}" --distribution resolute "DroidLinux ${APP_VERSION_NAME} build ${APP_VERSION_CODE}"
+        DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -uc -us -j"$(nproc)"
+        cp -f ../*.deb "$OUT_DIR/"
+      )
+    done
   else
     echo "Host is not ubuntu:26.04 arm64 container; run via tools/build_all.sh or pass --meta-only." >&2
   fi

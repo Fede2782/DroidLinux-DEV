@@ -25,11 +25,15 @@
 
 ## Building from Source
 
-### Host Prerequisites
-- **Linux host** (`arm64` native recommended, or `x86_64` with Docker + QEMU `arm64` binfmt)
+### Host Prerequisites (Fedora + Podman or Docker)
+- **Linux host** (`arm64` native or `x86_64` with **Podman** or **Docker** + QEMU `arm64` binfmt)
 - **JDK 17+** (`JAVA_HOME`)
-- **Android SDK** with **Android 17 (`platforms;android-37.0`)**, **Build-Tools `37.0.0`**, **CMake `3.22.1+`**, and **Android NDK r27+** (`27.3.13750724`)
-- **Docker**, `git`, `python3`, `meson`, `ninja`, `zstd`, `curl`, `gpgv`, `ubuntu-keyring` (for full Ubuntu 26.04 + custom Mesa/KWin rootfs builds)
+- **Android SDK** with **Android 17 (`platforms;android-37.2`)**, **Build-Tools `37.0.0`**, **CMake `3.22.1+`**, and **Android NDK r27+** (`27.3.13750724`)
+- On a standard **Fedora** workstation (rootless Podman + SELinux enforcing):
+  ```bash
+  sudo dnf install -y podman qemu-user-static-aarch64 java-17-openjdk-devel python3 zstd curl git
+  sudo systemctl restart systemd-binfmt
+  ```
 
 ### Commands
 ```bash
@@ -37,14 +41,22 @@
 git clone --recursive <repository-url>
 cd DroidLinux
 
-# Build debug APK (Kotlin/Compose + Android NDK/CMake native libraries)
-./gradlew :app:assembleDebug
+# Full all-in-one build (Podman/Docker auto-detected):
+# builds custom Mesa/KWin/Xwayland/camera/runtime .debs + Ubuntu 26.04 KDE 6 rootfs,
+# stages them into app/src/main/assets/{apt-repo,rootfs}/, builds the APK, and validates 16 KiB ELF alignment
+./tools/build_all.sh --variant debug
 
-# Run unit tests and release lint
-./gradlew :app:testReleaseUnitTest :app:lintVitalRelease
+# Release build + GPL-3.0 Corresponding Source tarball
+./tools/build_all.sh --variant release --gpl-source
+
+# Fast smoke build (no container required; stages nothing into git)
+./tools/build_all.sh --smoke --variant debug
+
+# Fast APK-only incremental build (Kotlin/Compose + Android NDK/CMake)
+./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
-*(Full single-APK all-in-one rootfs + custom Mesa/KWin `.deb` pipeline scripts under `tools/` are added in Milestone 5.)*
+Set `DROIDLINUX_CONTAINER_ENGINE=podman` or `docker` to override auto-detection, or `--skip-rootfs` to build and embed only the `.deb` repository into the APK without rebuilding the rootfs archive.
 
 ---
 

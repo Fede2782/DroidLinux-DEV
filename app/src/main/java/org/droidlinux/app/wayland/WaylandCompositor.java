@@ -34,6 +34,10 @@ public final class WaylandCompositor {
 
     private WaylandCompositor() {}
 
+    public static boolean isLoaded() {
+        return libraryLoaded;
+    }
+
     public static void ensureLoaded() {
         if (!libraryLoaded) {
             synchronized (WaylandCompositor.class) {

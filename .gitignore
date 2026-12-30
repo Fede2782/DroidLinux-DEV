@@ -14,9 +14,14 @@ local.properties
 *.jks
 *.p12
 
-# Generated distribution & caches
+# Generated distribution, staged heavy APK assets, & caches
 out/
 dist/
+app/src/main/assets/apt-repo/
+app/src/main/assets/rootfs/
+app/src/main/assets/linuxfs/
+app/src/main/assets/malibridge/
+app/src/main/assets/venus/
 /*.apk
 /*.aab
 /*.zip
