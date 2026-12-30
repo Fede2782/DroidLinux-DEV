@@ -1,0 +1,98 @@
+name: CI Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANDROID_COMPILE_SDK: "37.2"
+  ANDROID_BUILD_TOOLS: "37.0.0"
+  ANDROID_CMAKE_VERSION: "3.22.1"
+  ANDROID_NDK_VERSION: "27.3.13750724"
+
+jobs:
+  verify:
+    name: Build Debug APK, Unit/Compose Tests & 16 KiB ELF Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Gradle and Android NDK builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.cache/droidlinux-build
+          key: gradle-ci-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'app/build.gradle.kts') }}
+          restore-keys: |
+            gradle-ci-${{ runner.os }}-
+
+      - name: Install Android 17 SDK, Build-Tools, CMake & NDK r27
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          CMDLINE_BIN="$SDK_ROOT/cmdline-tools/latest/bin"
+          if [[ ! -x "$CMDLINE_BIN/sdkmanager" ]]; then
+            CMDLINE_BIN=$(dirname "$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)")
+          fi
+          yes | "$CMDLINE_BIN/sdkmanager" --licenses >/dev/null || true
+          "$CMDLINE_BIN/sdkmanager" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "cmake;${ANDROID_CMAKE_VERSION}" \
+            "ndk;${ANDROID_NDK_VERSION}"
+
+      - name: Static syntax checks (shell, Python, V4L2 C shim)
+        run: |
+          bash -n tools/container_engine.sh
+          bash -n tools/build_all.sh
+          bash -n tools/ubuntu/build-debs.sh
+          bash -n tools/ubuntu/build.sh
+          bash -n tools/ubuntu/overlay-runtime/usr/share/droidlinux/apt/remember
+          bash -n tools/ubuntu/overlay-runtime/usr/share/droidlinux/apt/restore
+          sh -n tools/linuxfs/overlay/usr/local/bin/droidlinux-pipewire
+          python3 -m py_compile tools/check_apk_assets.py tools/linuxfs/overlay/usr/local/bin/droidlinux-ime
+          "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang" \
+            -fsyntax-only -Wall -Wextra -Wno-unused-parameter tools/camera/v4l2-shim/libv4l2_droidlinux.c
+
+      - name: Run smoke pipeline (Stage 1 .deb staging, Gradle assemble/test, 16 KiB ELF & APK check)
+        run: |
+          ./tools/build_all.sh --smoke --stage-assets --variant debug
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: droidlinux-ci-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload JUnit test results on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-test-results
+          path: app/build/test-results/testDebugUnitTest/
+          retention-days: 7

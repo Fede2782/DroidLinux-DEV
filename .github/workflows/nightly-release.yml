@@ -1,0 +1,403 @@
+name: Full Build & Nightly Release
+
+on:
+  schedule:
+    # Daily nightly build at 02:00 UTC
+    - cron: "0 2 * * *"
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Android APK build variant"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+      release_tag:
+        description: "GitHub Release tag (ignored on v* tag pushes)"
+        required: true
+        default: "nightly"
+        type: string
+      publish_release:
+        description: "Publish / update GitHub Release with APK, checksums, and GPL-3.0 source"
+        required: true
+        default: true
+        type: boolean
+      skip_rootfs:
+        description: "Skip Stage 4 Ubuntu 26.04 + KDE 6 rootfs archive (faster .deb-only test)"
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: full-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  ANDROID_COMPILE_SDK: "37.2"
+  ANDROID_BUILD_TOOLS: "37.0.0"
+  ANDROID_CMAKE_VERSION: "3.22.1"
+  ANDROID_NDK_VERSION: "27.3.13750724"
+  DROIDLINUX_UBUNTU_IMAGE: "docker.io/library/ubuntu:26.04"
+
+jobs:
+  prepare-version:
+    name: Compute Build Version Metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      version_code: ${{ steps.meta.outputs.version_code }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      variant: ${{ steps.meta.outputs.variant }}
+      publish_release: ${{ steps.meta.outputs.publish_release }}
+      skip_rootfs: ${{ steps.meta.outputs.skip_rootfs }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve versionCode, versionName, and release tag
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          DATE_STAMP=$(date -u +%Y%m%d)
+          BASE_VER=$(sed -n 's/.*versionName =.*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          BASE_VER=${BASE_VER:-0.1.0}
+          # Monotonic versionCode shared by every +droidlinux<versionCode> .deb and AndroidManifest
+          VER_CODE=$((10000 + GITHUB_RUN_NUMBER))
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            REL_TAG="${GITHUB_REF_NAME}"
+            VER_NAME="${GITHUB_REF_NAME#v}"
+            IS_PRE="false"
+            VARIANT="release"
+            PUB="true"
+            SKIP_ROOTFS="false"
+          else
+            REL_TAG="${{ inputs.release_tag || 'nightly' }}"
+            VER_NAME="${BASE_VER}-nightly.${DATE_STAMP}.${SHORT_SHA}"
+            IS_PRE="true"
+            VARIANT="${{ inputs.variant || 'release' }}"
+            PUB="${{ inputs.publish_release != false }}"
+            SKIP_ROOTFS="${{ inputs.skip_rootfs == true }}"
+          fi
+
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${REL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "variant=${VARIANT}" >> "$GITHUB_OUTPUT"
+          echo "publish_release=${PUB}" >> "$GITHUB_OUTPUT"
+          echo "skip_rootfs=${SKIP_ROOTFS}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: versionName=${VER_NAME} versionCode=${VER_CODE} tag=${REL_TAG} variant=${VARIANT} skip_rootfs=${SKIP_ROOTFS}"
+
+  build-arm64-linux:
+    name: Build ARM64 Custom .debs, Guest Libs & Ubuntu 26.04 KDE 6 Rootfs
+    needs: prepare-version
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Free disk space on ARM64 runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          df -h
+
+      - name: Pull Ubuntu 26.04 ARM64 build image
+        run: |
+          docker pull --platform linux/arm64 "${DROIDLINUX_UBUNTU_IMAGE}"
+
+      - name: Stage 1 — Build custom Mesa, KWin, Xwayland, camera & runtime .debs
+        env:
+          APP_VERSION_CODE: ${{ needs.prepare-version.outputs.version_code }}
+          APP_VERSION_NAME: ${{ needs.prepare-version.outputs.version_name }}
+        run: |
+          mkdir -p out/apt-repo
+          docker run --rm --platform linux/arm64 \
+            -e APP_VERSION_CODE="$APP_VERSION_CODE" \
+            -e APP_VERSION_NAME="$APP_VERSION_NAME" \
+            -e DROIDLINUX_IN_UBUNTU_CONTAINER=1 \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/out/apt-repo:/out" \
+            "${DROIDLINUX_UBUNTU_IMAGE}" \
+            /src/tools/ubuntu/build-debs.sh /out
+          ls -lh out/apt-repo
+          cat out/apt-repo/manifest.json
+
+      - name: Stage 2 — Build ARM64 glibc guest libraries (libddnatv-hook, MaliBridge client, fastpath)
+        run: |
+          mkdir -p out/guest-linuxfs out/guest-malibridge
+          docker run --rm --platform linux/arm64 \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/out/guest-linuxfs:/out-linuxfs" \
+            -v "$PWD/out/guest-malibridge:/out-malibridge" \
+            "${DROIDLINUX_UBUNTU_IMAGE}" \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config git ca-certificates libvulkan-dev
+              cp -a /src/tools/nativeguest /tmp/nativeguest
+              if [[ -x /tmp/nativeguest/build.sh ]]; then
+                (cd /tmp/nativeguest && bash build.sh)
+                find /tmp/nativeguest -name "libddnatv-hook.so" -exec cp -f {} /out-linuxfs/ \;
+              fi
+              if [[ -x /src/external/MaliBridge/scripts/build-client-linux.sh ]]; then
+                cp -a /src/external/MaliBridge /tmp/MaliBridge
+                (cd /tmp/MaliBridge && bash scripts/build-client-linux.sh) || true
+                find /tmp/MaliBridge -name "libvulkan_droidbridge.so" -exec cp -f {} /out-malibridge/ \;
+                find /tmp/MaliBridge -name "*droidbridge*.json" -exec cp -f {} /out-malibridge/ \;
+              fi
+            '
+          ls -lh out/guest-linuxfs out/guest-malibridge || true
+
+      - name: Stage 4 — Build Ubuntu 26.04 LTS + KDE Plasma 6 Wayland rootfs (.tar.zst)
+        if: needs.prepare-version.outputs.skip_rootfs != 'true'
+        run: |
+          mkdir -p out/rootfs
+          docker run --rm --privileged --platform linux/arm64 \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/out/apt-repo:/apt-repo:ro" \
+            -v "$PWD/out/rootfs:/out" \
+            "${DROIDLINUX_UBUNTU_IMAGE}" \
+            /src/tools/ubuntu/build.sh /apt-repo /out
+          ls -lh out/rootfs
+
+      - name: Upload Stage 1 APT repository artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-apt-repo
+          path: out/apt-repo/
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload Stage 2 guest libraries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-guest-libs
+          path: |
+            out/guest-linuxfs/
+            out/guest-malibridge/
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Upload Stage 4 rootfs artifact
+        if: needs.prepare-version.outputs.skip_rootfs != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-rootfs
+          path: out/rootfs/
+          if-no-files-found: error
+          retention-days: 3
+
+  build-apk-and-release:
+    name: Assemble Single APK, Validate 16 KiB ELF & Publish Release
+    needs: [prepare-version, build-arm64-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Free disk space on x86_64 runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc || true
+          df -h
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-release-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'app/build.gradle.kts') }}
+          restore-keys: |
+            gradle-release-${{ runner.os }}-
+
+      - name: Install Android 17 SDK, Build-Tools, CMake & NDK r27
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          CMDLINE_BIN="$SDK_ROOT/cmdline-tools/latest/bin"
+          if [[ ! -x "$CMDLINE_BIN/sdkmanager" ]]; then
+            CMDLINE_BIN=$(dirname "$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)")
+          fi
+          yes | "$CMDLINE_BIN/sdkmanager" --licenses >/dev/null || true
+          "$CMDLINE_BIN/sdkmanager" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "cmake;${ANDROID_CMAKE_VERSION}" \
+            "ndk;${ANDROID_NDK_VERSION}"
+
+      - name: Download Stage 1 APT repo into app/src/main/assets/apt-repo
+        uses: actions/download-artifact@v4
+        with:
+          name: arm64-apt-repo
+          path: app/src/main/assets/apt-repo
+
+      - name: Download Stage 2 guest libs
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: arm64-guest-libs
+          path: out/guest-stage
+
+      - name: Stage guest libs into app/src/main/assets
+        run: |
+          if [[ -d out/guest-stage/guest-linuxfs ]]; then
+            mkdir -p app/src/main/assets/linuxfs
+            cp -a out/guest-stage/guest-linuxfs/. app/src/main/assets/linuxfs/
+          fi
+          if [[ -d out/guest-stage/guest-malibridge ]]; then
+            mkdir -p app/src/main/assets/malibridge
+            cp -a out/guest-stage/guest-malibridge/. app/src/main/assets/malibridge/
+          fi
+
+      - name: Download Stage 4 rootfs into app/src/main/assets/rootfs
+        if: needs.prepare-version.outputs.skip_rootfs != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: arm64-rootfs
+          path: app/src/main/assets/rootfs
+
+      - name: Configure optional release keystore from secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "SIGNING_STORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGNING_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "SIGNING_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Release keystore configured from secrets."
+          else
+            echo "KEYSTORE_B64 not set; release APK will use debug signing fallback."
+          fi
+
+      - name: Run unit & Compose UI tests and assemble APK
+        env:
+          APP_VERSION_CODE: ${{ needs.prepare-version.outputs.version_code }}
+          APP_VERSION_NAME: ${{ needs.prepare-version.outputs.version_name }}
+          VARIANT: ${{ needs.prepare-version.outputs.variant }}
+        run: |
+          if [[ "$VARIANT" == "release" ]]; then
+            ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
+          else
+            ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+          fi
+
+      - name: Validate APK assets, APT manifest SHA-256, noCompress & 16 KiB ELF alignment
+        env:
+          VARIANT: ${{ needs.prepare-version.outputs.variant }}
+        run: |
+          APK_PATH=$(find "app/build/outputs/apk/$VARIANT" -name '*.apk' | head -n 1)
+          test -n "$APK_PATH"
+          python3 tools/check_apk_assets.py "$APK_PATH"
+
+      - name: Package release artifacts, GPL-3.0 Corresponding Source & SHA256SUMS
+        env:
+          APP_VERSION_NAME: ${{ needs.prepare-version.outputs.version_name }}
+          VARIANT: ${{ needs.prepare-version.outputs.variant }}
+        run: |
+          mkdir -p dist
+          APK_PATH=$(find "app/build/outputs/apk/$VARIANT" -name '*.apk' | head -n 1)
+          OUT_APK="dist/DroidLinux-${APP_VERSION_NAME}-arm64-v8a-${VARIANT}.apk"
+          cp "$APK_PATH" "$OUT_APK"
+          cp app/src/main/assets/apt-repo/manifest.json "dist/DroidLinux-${APP_VERSION_NAME}-apt-manifest.json"
+          if [[ -f app/src/main/assets/rootfs/ubuntu-26.04-kde-arm64.packages.txt ]]; then
+            cp app/src/main/assets/rootfs/ubuntu-26.04-kde-arm64.packages.txt "dist/DroidLinux-${APP_VERSION_NAME}-packages.txt"
+          fi
+          git archive --format=tar --prefix="DroidLinux-${APP_VERSION_NAME}/" HEAD | xz -T0 -c > "dist/DroidLinux-${APP_VERSION_NAME}-source.tar.xz"
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload dist workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: droidlinux-${{ needs.prepare-version.outputs.release_tag }}-${{ needs.prepare-version.outputs.variant }}
+          path: dist/
+          retention-days: 14
+
+      - name: Publish GitHub Release (Nightly or Tagged)
+        if: needs.prepare-version.outputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL_TAG: ${{ needs.prepare-version.outputs.release_tag }}
+          VER_NAME: ${{ needs.prepare-version.outputs.version_name }}
+          VER_CODE: ${{ needs.prepare-version.outputs.version_code }}
+          IS_PRE: ${{ needs.prepare-version.outputs.is_prerelease }}
+          VARIANT: ${{ needs.prepare-version.outputs.variant }}
+        run: |
+          MESA_VER=$(python3 -c 'import json; print(json.load(open("app/src/main/assets/apt-repo/manifest.json")).get("mesaVersion", "unknown"))')
+          KWIN_VER=$(python3 -c 'import json; print(json.load(open("app/src/main/assets/apt-repo/manifest.json")).get("kwinVersion", "unknown"))')
+          DEB_COUNT=$(python3 -c 'import json; print(len(json.load(open("app/src/main/assets/apt-repo/manifest.json")).get("packages", [])))')
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## DroidLinux ${VER_NAME}
+
+          - **Commit:** \`${GITHUB_SHA}\`
+          - **Build Variant:** \`${VARIANT}\` (\`versionCode = ${VER_CODE}\`)
+          - **Ubuntu Base:** Ubuntu 26.04 LTS (\`arm64\`) + KDE Plasma 6 Wayland
+          - **Mesa:** \`${MESA_VER}\`
+          - **KWin:** \`${KWIN_VER}\`
+          - **Bundled Custom \`.deb\` Packages:** ${DEB_COUNT}
+          - **Target SDK / Min SDK:** Android 17 (API 37) / Android 15 (API 35), 16 KiB ELF aligned
+
+          ### License & Corresponding Source
+          Licensed under **GNU GPL-3.0-or-later**. Includes \`MaliBridge by ASEbrahim\` (https://github.com/ASEbrahim/MaliBridge).
+          Complete corresponding source is attached as \`DroidLinux-${VER_NAME}-source.tar.xz\`.
+
+          ### Checksums (SHA-256)
+          \`\`\`
+          $(cat dist/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+
+          if [[ "$IS_PRE" == "true" ]]; then
+            # Rolling nightly release: delete old tag/release if present so assets never go stale
+            if gh release view "$REL_TAG" >/dev/null 2>&1; then
+              gh release delete "$REL_TAG" --yes --cleanup-tag || true
+            fi
+            gh release create "$REL_TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "DroidLinux Nightly (${VER_NAME})" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --prerelease
+          else
+            if gh release view "$REL_TAG" >/dev/null 2>&1; then
+              gh release upload "$REL_TAG" dist/* --clobber
+              gh release edit "$REL_TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+            else
+              gh release create "$REL_TAG" dist/* \
+                --target "$GITHUB_SHA" \
+                --title "DroidLinux ${REL_TAG}" \
+                --notes-file "$RUNNER_TEMP/release-notes.md"
+            fi
+          fi

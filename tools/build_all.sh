@@ -46,8 +46,10 @@ esac
 
 . "$REPO_ROOT/tools/container_engine.sh"
 
-export APP_VERSION_CODE=${APP_VERSION_CODE:-$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' "$REPO_ROOT/app/build.gradle.kts" | head -n 1)}
-export APP_VERSION_NAME=${APP_VERSION_NAME:-$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' "$REPO_ROOT/app/build.gradle.kts" | head -n 1)}
+APP_VERSION_CODE=${APP_VERSION_CODE:-$(sed -n 's/.*versionCode =.* \([0-9][0-9]*\)$/\1/p' "$REPO_ROOT/app/build.gradle.kts" | head -n 1)}
+export APP_VERSION_CODE=${APP_VERSION_CODE:-1}
+APP_VERSION_NAME=${APP_VERSION_NAME:-$(sed -n 's/.*versionName =.*"\([^"]*\)".*/\1/p' "$REPO_ROOT/app/build.gradle.kts" | head -n 1)}
+export APP_VERSION_NAME=${APP_VERSION_NAME:-0.1.0}
 PYTHON_BIN=${PYTHON_BIN:-$(command -v python3 || command -v python3.11 || echo python3)}
 export PYTHON_BIN
 

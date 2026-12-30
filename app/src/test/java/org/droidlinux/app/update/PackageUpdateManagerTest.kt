@@ -177,4 +177,24 @@ class PackageUpdateManagerTest {
         assertTrue(script.contains("detected_mesa"))
         assertTrue(script.contains("*-dbgsym_*"))
     }
+
+    @Test
+    fun githubWorkflowsCoverCiFullArm64BuildAndNightlyReleases() {
+        val ciCandidates = listOf(File(".github/workflows/ci.yml"), File("../.github/workflows/ci.yml"))
+        val nightlyCandidates = listOf(
+            File(".github/workflows/nightly-release.yml"),
+            File("../.github/workflows/nightly-release.yml"),
+        )
+        val ci = ciCandidates.first { it.isFile }.readText()
+        val nightly = nightlyCandidates.first { it.isFile }.readText()
+
+        assertTrue(ci.contains("build_all.sh --smoke --stage-assets --variant debug"))
+        assertTrue(nightly.contains("schedule:"))
+        assertTrue(nightly.contains("ubuntu-24.04-arm"))
+        assertTrue(nightly.contains("tools/ubuntu/build-debs.sh"))
+        assertTrue(nightly.contains("tools/ubuntu/build.sh"))
+        assertTrue(nightly.contains("tools/check_apk_assets.py"))
+        assertTrue(nightly.contains("gh release create"))
+        assertTrue(nightly.contains("MaliBridge by ASEbrahim"))
+    }
 }
