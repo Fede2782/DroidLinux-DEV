@@ -73,7 +73,7 @@ jobs:
           bash -n tools/ubuntu/overlay-runtime/usr/share/droidlinux/apt/remember
           bash -n tools/ubuntu/overlay-runtime/usr/share/droidlinux/apt/restore
           sh -n tools/linuxfs/overlay/usr/local/bin/droidlinux-pipewire
-          python3 -m py_compile tools/check_apk_assets.py tools/linuxfs/overlay/usr/local/bin/droidlinux-ime
+          python3 -B -c "import ast; [ast.parse(open(p).read(), p) for p in ('tools/check_apk_assets.py', 'tools/linuxfs/overlay/usr/local/bin/droidlinux-ime')]"
           "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang" \
             -fsyntax-only -Wall -Wextra -Wno-unused-parameter tools/camera/v4l2-shim/libv4l2_droidlinux.c
 

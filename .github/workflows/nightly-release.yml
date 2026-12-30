@@ -1,12 +1,14 @@
 name: Full Build & Nightly Release
 
 on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
   schedule:
     # Daily nightly build at 02:00 UTC
     - cron: "0 2 * * *"
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       variant:
@@ -33,9 +35,10 @@ on:
         default: false
         type: boolean
 
+# Zero concurrency: any new push/trigger cancels any in-flight run of this workflow
 concurrency:
-  group: full-release-${{ github.ref }}
-  cancel-in-progress: false
+  group: droidlinux-nightly-release
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -147,20 +150,20 @@ jobs:
             bash -euo pipefail -c '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update
-              apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config git ca-certificates libvulkan-dev
+              apt-get install -y --no-install-recommends build-essential binutils python3 ca-certificates
               cp -a /src/tools/nativeguest /tmp/nativeguest
-              if [[ -x /tmp/nativeguest/build.sh ]]; then
-                (cd /tmp/nativeguest && bash build.sh)
-                find /tmp/nativeguest -name "libddnatv-hook.so" -exec cp -f {} /out-linuxfs/ \;
-              fi
-              if [[ -x /src/external/MaliBridge/scripts/build-client-linux.sh ]]; then
-                cp -a /src/external/MaliBridge /tmp/MaliBridge
-                (cd /tmp/MaliBridge && bash scripts/build-client-linux.sh) || true
-                find /tmp/MaliBridge -name "libvulkan_droidbridge.so" -exec cp -f {} /out-malibridge/ \;
-                find /tmp/MaliBridge -name "*droidbridge*.json" -exec cp -f {} /out-malibridge/ \;
-              fi
+              bash /tmp/nativeguest/build.sh /out-linuxfs/libddnatv-hook.so aarch64-linux-gnu-gcc
+
+              cp -a /src/tools/proot /tmp/proot
+              bash /tmp/proot/build-fastpath.sh /out-linuxfs/libddfastpath.so aarch64-linux-gnu-gcc
+
+              cp -a /src/external/MaliBridge /tmp/MaliBridge
+              mkdir -p /tmp/mb-stage
+              bash /tmp/MaliBridge/scripts/build-client-linux.sh /tmp/mb-stage aarch64-linux-gnu-gcc
+              cp -f /tmp/mb-stage/usr/local/lib/vkbridge/libvulkan_droidbridge.so /out-malibridge/
+              cp -f /tmp/mb-stage/usr/local/share/vkbridge/droidbridge_icd.json /out-malibridge/
             '
-          ls -lh out/guest-linuxfs out/guest-malibridge || true
+          ls -lh out/guest-linuxfs out/guest-malibridge
 
       - name: Stage 4 — Build Ubuntu 26.04 LTS + KDE Plasma 6 Wayland rootfs (.tar.zst)
         if: needs.prepare-version.outputs.skip_rootfs != 'true'
@@ -381,10 +384,11 @@ jobs:
           EOF
 
           if [[ "$IS_PRE" == "true" ]]; then
-            # Rolling nightly release: delete old tag/release if present so assets never go stale
+            # Rolling nightly prerelease: always point tag to latest commit with only latest assets
             if gh release view "$REL_TAG" >/dev/null 2>&1; then
               gh release delete "$REL_TAG" --yes --cleanup-tag || true
             fi
+            git push origin --delete "$REL_TAG" >/dev/null 2>&1 || true
             gh release create "$REL_TAG" dist/* \
               --target "$GITHUB_SHA" \
               --title "DroidLinux Nightly (${VER_NAME})" \

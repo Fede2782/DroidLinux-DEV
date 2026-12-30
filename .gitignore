@@ -30,6 +30,9 @@ app/src/main/assets/venus/
 /*.tar.xz
 
 # Editor / OS clutter
+__pycache__/
+*.pyc
+*.pyo
 .DS_Store
 Thumbs.db
 *~

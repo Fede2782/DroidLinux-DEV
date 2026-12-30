@@ -38,6 +38,19 @@ mkdir -p "$OUT_DIR"
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-debs.XXXXXX")
 trap 'rm -rf "$WORK_DIR"' EXIT
 
+copy_regular_files() {
+  local src_dir=$1 dst_dir=$2
+  mkdir -p "$dst_dir"
+  local f
+  for f in "$src_dir"/*; do
+    [[ -f "$f" ]] || continue
+    case "$(basename "$f")" in
+      *.pyc|*.pyo) continue ;;
+    esac
+    cp -f "$f" "$dst_dir/"
+  done
+}
+
 build_meta_deb() {
   local pkg=$1
   local ver=$2
@@ -74,14 +87,14 @@ EOF
              "$stage/etc/apt/apt.conf.d" "$stage/etc/apt/preferences.d" \
              "$stage/etc/apt/sources.list.d" "$stage/etc/pulse/client.conf.d" \
              "$stage/usr/share/droidlinux/apt"
-    cp -f "$REPO_ROOT/tools/linuxfs/overlay/usr/local/bin/"* "$stage/usr/local/bin/"
-    cp -f "$REPO_ROOT/tools/linuxfs/overlay/etc/polkit-1/rules.d/"* "$stage/etc/polkit-1/rules.d/"
-    cp -f "$REPO_ROOT/tools/linuxfs/overlay/etc/pulse/client.conf.d/"* "$stage/etc/pulse/client.conf.d/"
+    copy_regular_files "$REPO_ROOT/tools/linuxfs/overlay/usr/local/bin" "$stage/usr/local/bin"
+    copy_regular_files "$REPO_ROOT/tools/linuxfs/overlay/etc/polkit-1/rules.d" "$stage/etc/polkit-1/rules.d"
+    copy_regular_files "$REPO_ROOT/tools/linuxfs/overlay/etc/pulse/client.conf.d" "$stage/etc/pulse/client.conf.d"
     cp -f "$REPO_ROOT/tools/ubuntu/apt/apt.conf.d/50droidlinux" "$stage/etc/apt/apt.conf.d/"
     cp -f "$REPO_ROOT/tools/ubuntu/apt/preferences.d/droidlinux" "$stage/etc/apt/preferences.d/"
     cp -f "$REPO_ROOT/tools/ubuntu/apt/preferences.d/droidlinux-built" "$stage/etc/apt/preferences.d/"
     cp -f "$REPO_ROOT/tools/ubuntu/apt/sources.list.d/droidlinux.list" "$stage/etc/apt/sources.list.d/"
-    cp -f "$REPO_ROOT/tools/ubuntu/overlay-runtime/usr/share/droidlinux/apt/"* "$stage/usr/share/droidlinux/apt/"
+    copy_regular_files "$REPO_ROOT/tools/ubuntu/overlay-runtime/usr/share/droidlinux/apt" "$stage/usr/share/droidlinux/apt"
     chmod 0755 "$stage/usr/share/droidlinux/apt/remember" "$stage/usr/share/droidlinux/apt/restore"
   fi
 

@@ -189,6 +189,9 @@ class PackageUpdateManagerTest {
         val nightly = nightlyCandidates.first { it.isFile }.readText()
 
         assertTrue(ci.contains("build_all.sh --smoke --stage-assets --variant debug"))
+        assertFalse("CI must not pollute overlay dir with __pycache__ via py_compile", ci.contains("py_compile"))
+        assertTrue(nightly.contains("branches:\n      - main"))
+        assertTrue(nightly.contains("cancel-in-progress: true"))
         assertTrue(nightly.contains("schedule:"))
         assertTrue(nightly.contains("ubuntu-24.04-arm"))
         assertTrue(nightly.contains("tools/ubuntu/build-debs.sh"))
