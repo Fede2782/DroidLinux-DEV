@@ -166,4 +166,15 @@ class PackageUpdateManagerTest {
         assertTrue(script.contains("--security-opt label=disable"))
         assertTrue(script.contains("qemu-user-static-aarch64"))
     }
+
+    @Test
+    fun debBuilderFailsFastOnPatchErrorsAndReadsVersionsDynamically() {
+        val candidates = listOf(File("tools/ubuntu/build-debs.sh"), File("../tools/ubuntu/build-debs.sh"))
+        val script = candidates.first { it.isFile }.readText()
+        assertTrue(script.contains("apply_patch_strict()"))
+        assertFalse("build-debs.sh must never silently ignore patch failures", script.contains("patch -p1 --forward < \"\$p\" || true"))
+        assertTrue(script.contains("--force-distribution"))
+        assertTrue(script.contains("detected_mesa"))
+        assertTrue(script.contains("*-dbgsym_*"))
+    }
 }

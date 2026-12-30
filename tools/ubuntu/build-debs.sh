@@ -26,10 +26,13 @@ fi
 
 OUT_DIR=${1:?usage: build-debs.sh [--meta-only] <out-apt-repo-dir>}
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-APP_VERSION_CODE=${APP_VERSION_CODE:-1}
-APP_VERSION_NAME=${APP_VERSION_NAME:-0.1.0}
-MESA_VERSION=${MESA_VERSION:-26.0.0-0ubuntu1+droidlinux${APP_VERSION_CODE}}
-KWIN_VERSION=${KWIN_VERSION:-4:6.3.0-0ubuntu1+droidlinux${APP_VERSION_CODE}}
+export APP_VERSION_CODE=${APP_VERSION_CODE:-1}
+export APP_VERSION_NAME=${APP_VERSION_NAME:-0.1.0}
+export DEBFULLNAME=${DEBFULLNAME:-"DroidLinux Contributors"}
+export DEBEMAIL=${DEBEMAIL:-"noreply@droidlinux.org"}
+export LANG=C.UTF-8
+MESA_VERSION=${MESA_VERSION:-"unbuilt-meta-only"}
+KWIN_VERSION=${KWIN_VERSION:-"unbuilt-meta-only"}
 
 mkdir -p "$OUT_DIR"
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-debs.XXXXXX")
@@ -151,17 +154,36 @@ build_meta_deb "droidlinux-desktop" "1.0+droidlinux${APP_VERSION_CODE}" \
   "DroidLinux KDE Plasma 6 Wayland desktop environment metapackage" \
   "yes" "" ""
 
+apply_patch_strict() {
+  local pkg_label=$1
+  local patch_file=$2
+  echo "  applying patch: $(basename "$patch_file") -> $pkg_label"
+  if patch -p1 --dry-run --batch --forward < "$patch_file" >/dev/null 2>&1; then
+    patch -p1 --batch --forward < "$patch_file"
+    return 0
+  fi
+  if patch -p1 --dry-run --batch --reverse < "$patch_file" >/dev/null 2>&1; then
+    echo "ERROR: Patch $(basename "$patch_file") appears ALREADY APPLIED in upstream $pkg_label." >&2
+    echo "       Remove or guard this patch in tools/ubuntu/build-debs.sh rather than skipping silently." >&2
+    return 1
+  fi
+  echo "ERROR: Patch $(basename "$patch_file") FAILED TO APPLY cleanly to $pkg_label!" >&2
+  patch -p1 --dry-run --batch --forward < "$patch_file" >&2 || true
+  return 1
+}
+
 if [[ "$META_ONLY" -eq 0 ]]; then
-  echo "== Full source .deb builds (Mesa PanVK-kbase/Zink, KWin, Xwayland, Mali compat, Camera) =="
+  echo "== Full source .deb builds (Mesa PanVK-kbase/Zink, KWin, Xwayland, Camera) =="
   if [[ -f /.dockerenv ]] || [[ -f /run/.containerenv ]] || [[ "${DROIDLINUX_IN_UBUNTU_CONTAINER:-0}" == "1" ]]; then
     export DEBIAN_FRONTEND=noninteractive
+    export DEB_BUILD_OPTIONS="nocheck noddebs parallel=$(nproc)"
     # Enable deb-src in Ubuntu 26.04 DEB822 ubuntu.sources so apt-get source/build-dep works out of the box
     if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
-      sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources || true
+      sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
     fi
     apt-get update
     apt-get install -y --no-install-recommends \
-      build-essential ca-certificates devscripts dpkg-dev debhelper fakeroot \
+      build-essential ca-certificates devscripts dpkg-dev debhelper equivs fakeroot \
       pkg-config python3 patch quilt libpipewire-0.3-dev libspa-0.2-dev
 
     # Copy read-only /src tools into writable container scratch before running make
@@ -186,45 +208,58 @@ Description: DroidLinux PipeWire virtual camera daemon and V4L2 preload shim
 EOF
     dpkg-deb --root-owner-group --build "$CAM_STAGE" "$OUT_DIR/droidlinux-camera_1.0+droidlinux${APP_VERSION_CODE}_arm64.deb"
 
-    # Build Mesa, KWin, and Xwayland source packages with DroidLinux patches
+    # Build Mesa, KWin, and Xwayland source packages with strict patch verification
     for src_pkg in mesa kwin xwayland; do
       if ! apt-cache showsrc "$src_pkg" >/dev/null 2>&1; then
-        echo "Warning: deb-src entry for $src_pkg unavailable; skipping $src_pkg rebuild." >&2
-        continue
+        echo "ERROR: deb-src entry for '$src_pkg' is missing; cannot build patched $src_pkg." >&2
+        exit 1
       fi
       echo "== Building patched $src_pkg (+droidlinux${APP_VERSION_CODE}) =="
-      apt-get build-dep -y "$src_pkg"
       PKG_WORK="$WORK_DIR/src-$src_pkg"
       mkdir -p "$PKG_WORK"
       (
         cd "$PKG_WORK"
         apt-get source "$src_pkg"
         SRC_DIR=$(find . -maxdepth 1 -mindepth 1 -type d | head -n 1)
+        [[ -n "$SRC_DIR" ]] || { echo "ERROR: Failed to locate unpacked source dir for $src_pkg" >&2; exit 1; }
         cd "$SRC_DIR"
         case "$src_pkg" in
           mesa)
-            for p in "$REPO_ROOT/tools/ubuntu/patches/mesa/"*.patch "$REPO_ROOT/tools/mali-xwayland/"mesa-*.patch; do
-              [[ -f "$p" ]] && patch -p1 --forward < "$p" || true
+            # Apply DroidLinux Ubuntu Mesa Zink/PanVK-kbase patches strictly (no silent || true)
+            for p in "$REPO_ROOT/tools/ubuntu/patches/mesa/"*.patch; do
+              [[ -f "$p" ]] || continue
+              apply_patch_strict "$src_pkg ($SRC_DIR)" "$p"
             done
             ;;
           kwin)
             for p in "$REPO_ROOT/tools/ubuntu/patches/kwin/"*.patch; do
-              [[ -f "$p" ]] && patch -p1 --forward < "$p" || true
+              [[ -f "$p" ]] || continue
+              apply_patch_strict "$src_pkg ($SRC_DIR)" "$p"
             done
             ;;
           xwayland)
             for p in "$REPO_ROOT/tools/mali-xwayland/"xwayland-*.patch; do
-              [[ -f "$p" ]] && patch -p1 --forward < "$p" || true
+              [[ -f "$p" ]] || continue
+              apply_patch_strict "$src_pkg ($SRC_DIR)" "$p"
             done
             ;;
         esac
-        dch --local "+droidlinux${APP_VERSION_CODE}" --distribution resolute "DroidLinux ${APP_VERSION_NAME} build ${APP_VERSION_CODE}"
-        DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -uc -us -j"$(nproc)"
-        cp -f ../*.deb "$OUT_DIR/"
+        dch --local "+droidlinux${APP_VERSION_CODE}" --distribution resolute --force-distribution \
+          "DroidLinux ${APP_VERSION_NAME} build ${APP_VERSION_CODE}"
+        apt-get build-dep -y ./
+        dpkg-buildpackage -b -uc -us -j"$(nproc)"
+        for deb in ../*.deb; do
+          [[ -f "$deb" ]] || continue
+          case "$(basename "$deb")" in
+            *-dbgsym_*) continue ;;
+          esac
+          cp -f "$deb" "$OUT_DIR/"
+        done
       )
     done
   else
-    echo "Host is not ubuntu:26.04 arm64 container; run via tools/build_all.sh or pass --meta-only." >&2
+    echo "ERROR: Full .deb build requires an ubuntu:26.04 arm64 container; run via tools/build_all.sh or pass --meta-only." >&2
+    exit 1
   fi
 fi
 
@@ -300,12 +335,22 @@ release_txt = (
 with open(os.path.join(out_dir, "Release"), "w", encoding="utf-8") as f:
     f.write(release_txt)
 
+# Read actual built Mesa/KWin versions from generated .deb metadata instead of hardcoding
+detected_mesa = next(
+    (e["version"] for e in manifest_entries if e["package"] in ("mesa-vulkan-drivers", "libgl1-mesa-dri", "mesa-libgallium")),
+    mesa_ver,
+)
+detected_kwin = next(
+    (e["version"] for e in manifest_entries if e["package"] in ("kwin-wayland", "kwin-common")),
+    kwin_ver,
+)
+
 manifest = {
     "schemaVersion": 1,
     "appVersionCode": int(ver_code),
     "appVersionName": ver_name,
-    "mesaVersion": mesa_ver,
-    "kwinVersion": kwin_ver,
+    "mesaVersion": detected_mesa,
+    "kwinVersion": detected_kwin,
     "generatedAtUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     "packages": manifest_entries,
 }

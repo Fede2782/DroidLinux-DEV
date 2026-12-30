@@ -98,7 +98,8 @@ CONTAINER_ENGINE=$(detect_container_engine || true)
 if [[ -n "$CONTAINER_ENGINE" ]]; then
   echo "== Container engine: $CONTAINER_ENGINE (image: $DROIDLINUX_UBUNTU_IMAGE) =="
 elif [[ "$SMOKE" -eq 0 ]]; then
-  echo "Warning: Neither podman nor docker found; falling back to --meta-only Stage 1 (no full Mesa/KWin/rootfs build)." >&2
+  echo "ERROR: Neither podman nor docker is installed. Install podman (or docker) for full builds, or pass --smoke for metadata-only validation." >&2
+  exit 1
 fi
 
 STAGE_WORK=$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-pipeline.XXXXXX")
