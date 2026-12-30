@@ -9,7 +9,7 @@ gen=$(mktemp -d)
 trap 'rm -rf "$gen"' EXIT
 mkdir -p "$gen/gosys"
 bash "$here/build-gosys.sh" "$gen/gosys/gosys_blob.h"
-"$cc" -std=gnu11 -shared -fPIC -O2 -fno-delete-null-pointer-checks -Wall -Wno-nonnull-compare \
+"$cc" -std=gnu11 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -shared -fPIC -O2 -fno-delete-null-pointer-checks -Wall -Wno-nonnull-compare \
     -Wno-format-truncation -Wno-stringop-truncation -Wl,-z,max-page-size=16384 -I "$gen" \
     -o "$out" "$here/ddnatv-hook.c" -ldl
 "${cc%gcc}strip" --strip-unneeded "$out"

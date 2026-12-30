@@ -34,6 +34,11 @@ on:
         required: true
         default: false
         type: boolean
+      force_rebuild_debs:
+        description: "Bypass Stage 1/4 GitHub Actions caches and rebuild Mesa/KWin/Xwayland/rootfs from scratch"
+        required: true
+        default: false
+        type: boolean
 
 # Zero concurrency: any new push/trigger cancels any in-flight run of this workflow
 concurrency:
@@ -62,6 +67,7 @@ jobs:
       variant: ${{ steps.meta.outputs.variant }}
       publish_release: ${{ steps.meta.outputs.publish_release }}
       skip_rootfs: ${{ steps.meta.outputs.skip_rootfs }}
+      force_rebuild_debs: ${{ steps.meta.outputs.force_rebuild_debs }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -83,6 +89,7 @@ jobs:
             VARIANT="release"
             PUB="true"
             SKIP_ROOTFS="false"
+            FORCE_REBUILD="false"
           else
             REL_TAG="${{ inputs.release_tag || 'nightly' }}"
             VER_NAME="${BASE_VER}-nightly.${DATE_STAMP}.${SHORT_SHA}"
@@ -90,6 +97,7 @@ jobs:
             VARIANT="${{ inputs.variant || 'release' }}"
             PUB="${{ inputs.publish_release != false }}"
             SKIP_ROOTFS="${{ inputs.skip_rootfs == true }}"
+            FORCE_REBUILD="${{ inputs.force_rebuild_debs == true }}"
           fi
 
           echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
@@ -99,7 +107,8 @@ jobs:
           echo "variant=${VARIANT}" >> "$GITHUB_OUTPUT"
           echo "publish_release=${PUB}" >> "$GITHUB_OUTPUT"
           echo "skip_rootfs=${SKIP_ROOTFS}" >> "$GITHUB_OUTPUT"
-          echo "Resolved: versionName=${VER_NAME} versionCode=${VER_CODE} tag=${REL_TAG} variant=${VARIANT} skip_rootfs=${SKIP_ROOTFS}"
+          echo "force_rebuild_debs=${FORCE_REBUILD}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: versionName=${VER_NAME} versionCode=${VER_CODE} tag=${REL_TAG} variant=${VARIANT} skip_rootfs=${SKIP_ROOTFS} force_rebuild_debs=${FORCE_REBUILD}"
 
   build-arm64-linux:
     name: Build ARM64 Custom .debs, Guest Libs & Ubuntu 26.04 KDE 6 Rootfs
@@ -122,24 +131,52 @@ jobs:
         run: |
           docker pull --platform linux/arm64 "${DROIDLINUX_UBUNTU_IMAGE}"
 
+      - name: Restore cached Stage 1 upstream .debs (Mesa, KWin, Xwayland)
+        id: upstream-debs-cache
+        if: needs.prepare-version.outputs.force_rebuild_debs != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: out/upstream-debs
+          key: arm64-upstream-debs-v1-${{ hashFiles('tools/ubuntu/patches/mesa/**', 'tools/ubuntu/patches/kwin/**', 'tools/mali-xwayland/xwayland-*.patch') }}
+
       - name: Stage 1 — Build custom Mesa, KWin, Xwayland, camera & runtime .debs
         env:
           APP_VERSION_CODE: ${{ needs.prepare-version.outputs.version_code }}
           APP_VERSION_NAME: ${{ needs.prepare-version.outputs.version_name }}
         run: |
-          mkdir -p out/apt-repo
+          mkdir -p out/apt-repo out/upstream-debs
           docker run --rm --platform linux/arm64 \
             -e APP_VERSION_CODE="$APP_VERSION_CODE" \
             -e APP_VERSION_NAME="$APP_VERSION_NAME" \
             -e DROIDLINUX_IN_UBUNTU_CONTAINER=1 \
             -v "$PWD:/src:ro" \
             -v "$PWD/out/apt-repo:/out" \
+            -v "$PWD/out/upstream-debs:/upstream-cache" \
             "${DROIDLINUX_UBUNTU_IMAGE}" \
-            /src/tools/ubuntu/build-debs.sh /out
+            /src/tools/ubuntu/build-debs.sh --upstream-cache /upstream-cache /out
           ls -lh out/apt-repo
           cat out/apt-repo/manifest.json
 
+      - name: Save Stage 1 upstream .debs cache immediately (survives downstream failures)
+        if: steps.upstream-debs-cache.outputs.cache-hit != 'true' && needs.prepare-version.outputs.force_rebuild_debs != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: out/upstream-debs
+          key: arm64-upstream-debs-v1-${{ hashFiles('tools/ubuntu/patches/mesa/**', 'tools/ubuntu/patches/kwin/**', 'tools/mali-xwayland/xwayland-*.patch') }}
+
+      - name: Restore cached Stage 2 ARM64 guest libraries
+        id: guest-libs-cache
+        if: needs.prepare-version.outputs.force_rebuild_debs != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            out/guest-linuxfs
+            out/guest-malibridge
+          key: arm64-guest-libs-v1-${{ hashFiles('tools/nativeguest/**', 'tools/linuxfs/preload/**', 'tools/proot/**', 'external/MaliBridge/**') }}
+
       - name: Stage 2 — Build ARM64 glibc guest libraries (libddnatv-hook, MaliBridge client, fastpath)
+        if: steps.guest-libs-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p out/guest-linuxfs out/guest-malibridge
           docker run --rm --platform linux/arm64 \
@@ -151,22 +188,46 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update
               apt-get install -y --no-install-recommends build-essential binutils python3 ca-certificates
-              cp -a /src/tools/nativeguest /tmp/nativeguest
-              bash /tmp/nativeguest/build.sh /out-linuxfs/libddnatv-hook.so aarch64-linux-gnu-gcc
 
-              cp -a /src/tools/proot /tmp/proot
-              bash /tmp/proot/build-fastpath.sh /out-linuxfs/libddfastpath.so aarch64-linux-gnu-gcc
+              # Preserve repo-relative tools/linuxfs/preload/ sibling headers needed by ddnatv-hook.c
+              mkdir -p /tmp/tools/linuxfs
+              cp -a /src/tools/nativeguest /tmp/tools/nativeguest
+              cp -a /src/tools/linuxfs/preload /tmp/tools/linuxfs/preload
+              bash /tmp/tools/nativeguest/build.sh /out-linuxfs/libddnatv-hook.so aarch64-linux-gnu-gcc
+
+              cp -a /src/tools/proot /tmp/tools/proot
+              bash /tmp/tools/proot/build-fastpath.sh /out-linuxfs/libddfastpath.so aarch64-linux-gnu-gcc
 
               cp -a /src/external/MaliBridge /tmp/MaliBridge
+              printf '#!/bin/sh\nexec aarch64-linux-gnu-gcc -std=gnu11 -Wl,-z,max-page-size=16384 "$@"\n' > /tmp/arm64-gnu11-gcc
+              chmod +x /tmp/arm64-gnu11-gcc
               mkdir -p /tmp/mb-stage
-              bash /tmp/MaliBridge/scripts/build-client-linux.sh /tmp/mb-stage aarch64-linux-gnu-gcc
+              STRIP=aarch64-linux-gnu-strip bash /tmp/MaliBridge/scripts/build-client-linux.sh /tmp/mb-stage /tmp/arm64-gnu11-gcc
               cp -f /tmp/mb-stage/usr/local/lib/vkbridge/libvulkan_droidbridge.so /out-malibridge/
               cp -f /tmp/mb-stage/usr/local/share/vkbridge/droidbridge_icd.json /out-malibridge/
             '
           ls -lh out/guest-linuxfs out/guest-malibridge
 
+      - name: Save Stage 2 ARM64 guest libraries cache
+        if: steps.guest-libs-cache.outputs.cache-hit != 'true' && needs.prepare-version.outputs.force_rebuild_debs != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            out/guest-linuxfs
+            out/guest-malibridge
+          key: arm64-guest-libs-v1-${{ hashFiles('tools/nativeguest/**', 'tools/linuxfs/preload/**', 'tools/proot/**', 'external/MaliBridge/**') }}
+
+      - name: Restore cached Stage 4 Ubuntu 26.04 KDE 6 rootfs
+        id: rootfs-cache
+        if: needs.prepare-version.outputs.skip_rootfs != 'true' && needs.prepare-version.outputs.force_rebuild_debs != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: out/rootfs
+          key: arm64-rootfs-v1-${{ hashFiles('tools/ubuntu/base.env', 'tools/ubuntu/build.sh', 'tools/ubuntu/packages-*.txt', 'tools/ubuntu/apt/**', 'tools/ubuntu/patches/**', 'tools/ubuntu/proc/**', 'tools/ubuntu/overlay-runtime/**', 'tools/linuxfs/overlay/**', 'tools/camera/**', 'tools/mali-xwayland/xwayland-*.patch') }}
+
       - name: Stage 4 — Build Ubuntu 26.04 LTS + KDE Plasma 6 Wayland rootfs (.tar.zst)
-        if: needs.prepare-version.outputs.skip_rootfs != 'true'
+        if: needs.prepare-version.outputs.skip_rootfs != 'true' && steps.rootfs-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p out/rootfs
           docker run --rm --privileged --platform linux/arm64 \
@@ -176,6 +237,14 @@ jobs:
             "${DROIDLINUX_UBUNTU_IMAGE}" \
             /src/tools/ubuntu/build.sh /apt-repo /out
           ls -lh out/rootfs
+
+      - name: Save Stage 4 rootfs cache
+        if: needs.prepare-version.outputs.skip_rootfs != 'true' && steps.rootfs-cache.outputs.cache-hit != 'true' && needs.prepare-version.outputs.force_rebuild_debs != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: out/rootfs
+          key: arm64-rootfs-v1-${{ hashFiles('tools/ubuntu/base.env', 'tools/ubuntu/build.sh', 'tools/ubuntu/packages-*.txt', 'tools/ubuntu/apt/**', 'tools/ubuntu/patches/**', 'tools/ubuntu/proc/**', 'tools/ubuntu/overlay-runtime/**', 'tools/linuxfs/overlay/**', 'tools/camera/**', 'tools/mali-xwayland/xwayland-*.patch') }}
 
       - name: Upload Stage 1 APT repository artifact
         uses: actions/upload-artifact@v4

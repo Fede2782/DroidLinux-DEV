@@ -832,7 +832,7 @@ long syscall(long number, ...) {
         // call maps the path and goes straight to the kernel
         if (t_syscall_redirect) return nested_path_syscall(number, arg1, arg2, arg3, arg4);
         t_syscall_redirect++;
-        long ret = (long)openat2((int)arg1, (const char *)arg2, (struct ddnatv_open_how *)arg3, (size_t)arg4);
+        long ret = (long)openat2((int)arg1, (const char *)arg2, (const ddnatv_open_how_t *)arg3, (size_t)arg4);
         t_syscall_redirect--;
         return ret;
     }

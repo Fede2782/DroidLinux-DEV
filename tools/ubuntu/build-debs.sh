@@ -11,7 +11,7 @@
 #   - droidlinux-runtime & droidlinux-desktop (Protected: yes, dpkg-divert)
 #
 # Usage:
-#   tools/ubuntu/build-debs.sh [--meta-only] <out-apt-repo-dir>
+#   tools/ubuntu/build-debs.sh [--meta-only] [--upstream-cache <dir>] <out-apt-repo-dir>
 #
 # Copyright (C) 2026 DroidLinux Contributors
 # Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).
@@ -19,12 +19,17 @@
 set -euo pipefail
 
 META_ONLY=0
-if [[ "${1:-}" == "--meta-only" ]]; then
-  META_ONLY=1
-  shift
-fi
+UPSTREAM_CACHE_DIR=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --meta-only) META_ONLY=1; shift ;;
+    --upstream-cache) UPSTREAM_CACHE_DIR=${2:?missing dir for --upstream-cache}; shift 2 ;;
+    -*) echo "Unknown option: $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
 
-OUT_DIR=${1:?usage: build-debs.sh [--meta-only] <out-apt-repo-dir>}
+OUT_DIR=${1:?usage: build-debs.sh [--meta-only] [--upstream-cache <dir>] <out-apt-repo-dir>}
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 export APP_VERSION_CODE=${APP_VERSION_CODE:-1}
 export APP_VERSION_NAME=${APP_VERSION_NAME:-0.1.0}
@@ -57,7 +62,8 @@ build_meta_deb() {
   local desc=$3
   local protected=$4
   local preinst=$5
-  local postrm=$6
+  local postinst=$6
+  local postrm=$7
   local stage="$WORK_DIR/$pkg"
 
   mkdir -p "$stage/DEBIAN"
@@ -76,6 +82,10 @@ EOF
   if [[ -n "$preinst" ]]; then
     printf '%s\n' "$preinst" > "$stage/DEBIAN/preinst"
     chmod 0755 "$stage/DEBIAN/preinst"
+  fi
+  if [[ -n "$postinst" ]]; then
+    printf '%s\n' "$postinst" > "$stage/DEBIAN/postinst"
+    chmod 0755 "$stage/DEBIAN/postinst"
   fi
   if [[ -n "$postrm" ]]; then
     printf '%s\n' "$postrm" > "$stage/DEBIAN/postrm"
@@ -151,21 +161,32 @@ if [ "$1" = "install" ] || [ "$1" = "upgrade" ]; then
   done
 fi'
 
+RUNTIME_POSTINST='#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  for name in sudo pkexec; do
+    if [ -x "/usr/local/bin/$name" ]; then
+      ln -sf "/usr/local/bin/$name" "/usr/bin/$name"
+    fi
+  done
+fi'
+
 RUNTIME_POSTRM='#!/bin/sh
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
   for bin in /usr/bin/sudo /usr/bin/pkexec; do
+    [ -L "$bin" ] && rm -f "$bin"
     dpkg-divert --package droidlinux-runtime --remove --rename --divert "${bin}.distrib" "$bin" || true
   done
 fi'
 
 build_meta_deb "droidlinux-runtime" "1.0+droidlinux${APP_VERSION_CODE}" \
   "DroidLinux unrooted runtime hooks, sudo/pkexec wrappers, and APT pinning" \
-  "yes" "$RUNTIME_PREINST" "$RUNTIME_POSTRM"
+  "yes" "$RUNTIME_PREINST" "$RUNTIME_POSTINST" "$RUNTIME_POSTRM"
 
 build_meta_deb "droidlinux-desktop" "1.0+droidlinux${APP_VERSION_CODE}" \
   "DroidLinux KDE Plasma 6 Wayland desktop environment metapackage" \
-  "yes" "" ""
+  "yes" "" "" ""
 
 apply_patch_strict() {
   local pkg_label=$1
@@ -190,14 +211,30 @@ if [[ "$META_ONLY" -eq 0 ]]; then
   if [[ -f /.dockerenv ]] || [[ -f /run/.containerenv ]] || [[ "${DROIDLINUX_IN_UBUNTU_CONTAINER:-0}" == "1" ]]; then
     export DEBIAN_FRONTEND=noninteractive
     export DEB_BUILD_OPTIONS="nocheck noddebs parallel=$(nproc)"
-    # Enable deb-src in Ubuntu 26.04 DEB822 ubuntu.sources so apt-get source/build-dep works out of the box
-    if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+
+    # Determine which heavy upstream packages (mesa, kwin, xwayland) need rebuilding vs cache reuse
+    NEED_UPSTREAM=()
+    for src_pkg in mesa kwin xwayland; do
+      if [[ -n "$UPSTREAM_CACHE_DIR" && -f "$UPSTREAM_CACHE_DIR/$src_pkg/.complete" ]] && \
+         compgen -G "$UPSTREAM_CACHE_DIR/$src_pkg/*.deb" >/dev/null; then
+        cached_count=$(find "$UPSTREAM_CACHE_DIR/$src_pkg" -maxdepth 1 -name '*.deb' | wc -l)
+        echo "== Reusing cached $src_pkg .debs ($cached_count package(s)) from $UPSTREAM_CACHE_DIR/$src_pkg =="
+        cp -f "$UPSTREAM_CACHE_DIR/$src_pkg/"*.deb "$OUT_DIR/"
+      else
+        NEED_UPSTREAM+=("$src_pkg")
+      fi
+    done
+
+    # Enable deb-src only when we actually need to build an upstream source package
+    if [[ ${#NEED_UPSTREAM[@]} -gt 0 && -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
       sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
     fi
     apt-get update
-    apt-get install -y --no-install-recommends \
-      build-essential ca-certificates devscripts dpkg-dev debhelper equivs fakeroot \
-      pkg-config python3 patch quilt libpipewire-0.3-dev libspa-0.2-dev
+    BASE_BUILD_PKGS=(build-essential ca-certificates dpkg-dev pkg-config python3 libpipewire-0.3-dev libspa-0.2-dev)
+    if [[ ${#NEED_UPSTREAM[@]} -gt 0 ]]; then
+      BASE_BUILD_PKGS+=(devscripts debhelper equivs fakeroot patch quilt)
+    fi
+    apt-get install -y --no-install-recommends "${BASE_BUILD_PKGS[@]}"
 
     # Copy read-only /src tools into writable container scratch before running make
     SRC_WORK="$WORK_DIR/src-tools"
@@ -221,8 +258,8 @@ Description: DroidLinux PipeWire virtual camera daemon and V4L2 preload shim
 EOF
     dpkg-deb --root-owner-group --build "$CAM_STAGE" "$OUT_DIR/droidlinux-camera_1.0+droidlinux${APP_VERSION_CODE}_arm64.deb"
 
-    # Build Mesa, KWin, and Xwayland source packages with strict patch verification
-    for src_pkg in mesa kwin xwayland; do
+    # Build any uncached Mesa, KWin, and Xwayland source packages with strict patch verification
+    for src_pkg in "${NEED_UPSTREAM[@]}"; do
       if ! apt-cache showsrc "$src_pkg" >/dev/null 2>&1; then
         echo "ERROR: deb-src entry for '$src_pkg' is missing; cannot build patched $src_pkg." >&2
         exit 1
@@ -261,13 +298,29 @@ EOF
           "DroidLinux ${APP_VERSION_NAME} build ${APP_VERSION_CODE}"
         apt-get build-dep -y ./
         dpkg-buildpackage -b -uc -us -j"$(nproc)"
+        if [[ -n "$UPSTREAM_CACHE_DIR" ]]; then
+          rm -rf "$UPSTREAM_CACHE_DIR/$src_pkg"
+          mkdir -p "$UPSTREAM_CACHE_DIR/$src_pkg"
+        fi
+        built_count=0
         for deb in ../*.deb; do
           [[ -f "$deb" ]] || continue
           case "$(basename "$deb")" in
             *-dbgsym_*) continue ;;
           esac
           cp -f "$deb" "$OUT_DIR/"
+          if [[ -n "$UPSTREAM_CACHE_DIR" ]]; then
+            cp -f "$deb" "$UPSTREAM_CACHE_DIR/$src_pkg/"
+          fi
+          built_count=$((built_count + 1))
         done
+        if [[ "$built_count" -eq 0 ]]; then
+          echo "ERROR: No .deb packages produced for $src_pkg" >&2
+          exit 1
+        fi
+        if [[ -n "$UPSTREAM_CACHE_DIR" ]]; then
+          touch "$UPSTREAM_CACHE_DIR/$src_pkg/.complete"
+        fi
       )
     done
   else

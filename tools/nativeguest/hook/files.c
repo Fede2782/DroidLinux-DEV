@@ -410,6 +410,11 @@ int __openat_2(int dirfd, const char *pathname, int flags) {
     return openat(dirfd, pathname, flags);
 }
 
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ) && __GLIBC_PREREQ(2, 43)
+// glibc 2.43+ defines struct open_how and declares openat2(..., const struct open_how *, size_t)
+// in <fcntl.h> under _GNU_SOURCE; reuse its exact type so our interposer prototype matches.
+typedef struct open_how ddnatv_open_how_t;
+#else
 // openat2/open_how local definition: avoids depending on <linux/openat2.h>,
 // which old NDK/cross headers may lack. Layout matches UAPI ver0
 // (flags, mode, resolve = 3 x __u64); extra fields are never read here.
@@ -418,6 +423,8 @@ struct ddnatv_open_how {
     uint64_t mode;
     uint64_t resolve;
 };
+typedef struct ddnatv_open_how ddnatv_open_how_t;
+#endif
 #ifndef RESOLVE_BENEATH
 #define RESOLVE_BENEATH 0x08
 #endif
@@ -447,7 +454,7 @@ static long call_orig_syscall(long number, unsigned long a1, unsigned long a2, u
     return orig_syscall ? orig_syscall(number, a1, a2, a3, a4, a5, a6) : syscall(number, a1, a2, a3, a4, a5, a6);
 }
 
-static int openat2_or_reopen_memfd(int fd, const char *pathname, const struct ddnatv_open_how *how) {
+static int openat2_or_reopen_memfd(int fd, const char *pathname, const ddnatv_open_how_t *how) {
     if (fd >= 0 || errno != EACCES || pathname[0] != '/' || !how || how->resolve) return fd;
     return open_or_reopen_memfd(fd, pathname, (int)how->flags);
 }
@@ -456,9 +463,9 @@ static int openat2_or_reopen_memfd(int fd, const char *pathname, const struct dd
 // Rewrites absolute paths like openat, then delegates; on ENOSYS (kernels
 // without openat2, e.g. Android < 5.6) emulates with plain openat instead of
 // trusting every caller to implement the fallback itself.
-int openat2(int dirfd, const char *pathname, struct ddnatv_open_how *how, size_t usize) {
-    static int (*orig_openat2)(int, const char *, struct ddnatv_open_how *, size_t) = NULL;
-    if (!orig_openat2) orig_openat2 = (int (*)(int, const char *, struct ddnatv_open_how *, size_t))dlsym(RTLD_NEXT, "openat2");
+int openat2(int dirfd, const char *pathname, const ddnatv_open_how_t *how, size_t usize) {
+    static int (*orig_openat2)(int, const char *, const ddnatv_open_how_t *, size_t) = NULL;
+    if (!orig_openat2) orig_openat2 = (int (*)(int, const char *, const ddnatv_open_how_t *, size_t))dlsym(RTLD_NEXT, "openat2");
     if (!pathname) {
         errno = EFAULT;
         return -1;
