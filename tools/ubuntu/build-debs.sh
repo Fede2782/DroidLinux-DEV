@@ -278,7 +278,7 @@ fi
 
 # Generate APT Packages, Release, and manifest.json deterministically
 "${PYTHON_BIN:-python3}" - "$OUT_DIR" "$APP_VERSION_CODE" "$APP_VERSION_NAME" "$MESA_VERSION" "$KWIN_VERSION" <<'PY'
-import datetime, glob, hashlib, io, json, os, sys, tarfile
+import datetime, glob, hashlib, io, json, os, shutil, subprocess, sys, tarfile
 
 out_dir, ver_code, ver_name, mesa_ver, kwin_ver = sys.argv[1:6]
 debs = sorted(glob.glob(os.path.join(out_dir, "*.deb")))
@@ -286,6 +286,8 @@ packages_stanzas = []
 manifest_entries = []
 
 def extract_control(deb_path):
+    if shutil.which("dpkg-deb"):
+        return subprocess.check_output(["dpkg-deb", "--field", deb_path], text=True).strip()
     with open(deb_path, "rb") as f:
         magic = f.read(8)
         if magic != b"!<arch>\n":
@@ -300,7 +302,15 @@ def extract_control(deb_path):
             if size % 2 == 1:
                 f.read(1)
             if name.startswith("control.tar"):
-                mode = "r:gz" if name.endswith(".gz") else ("r:xz" if name.endswith(".xz") else "r:*")
+                if name.endswith(".zst"):
+                    data = subprocess.check_output(["zstd", "-dc"], input=data)
+                    mode = "r:"
+                elif name.endswith(".gz"):
+                    mode = "r:gz"
+                elif name.endswith(".xz"):
+                    mode = "r:xz"
+                else:
+                    mode = "r:*"
                 with tarfile.open(fileobj=io.BytesIO(data), mode=mode) as tf:
                     for m in tf.getmembers():
                         if m.name in ("./control", "control"):
