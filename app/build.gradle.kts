@@ -143,10 +143,14 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.bouncycastle.prov)
+    implementation(libs.commons.compress)
+    implementation("${libs.zstd.jni.aar.get()}@aar")
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
     testImplementation(libs.robolectric)
+    testImplementation(libs.zstd.jni.aar)
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)
 }

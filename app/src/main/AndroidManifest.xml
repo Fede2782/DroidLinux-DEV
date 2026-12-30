@@ -107,6 +107,12 @@
             android:exported="false"
             android:foregroundServiceType="camera" />
 
+        <!-- SAF Backup & Restore Foreground Service (.dlbak Argon2id + AES-256-GCM) -->
+        <service
+            android:name=".backup.BackupForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Modular Hardware Accelerator Bridge Services (GPU now, NPU-ready) -->
         <service
             android:name=".accel.AcceleratorBridgeService"

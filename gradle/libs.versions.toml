@@ -8,6 +8,9 @@ lifecycle = "2.11.1"
 camerax = "1.7.0"
 coroutines = "1.11.0"
 material3Adaptive = "1.3.0"
+bouncycastle = "1.87"
+zstdJni = "1.5.7-29"
+commonsCompress = "1.28.0"
 junit = "4.13.2"
 orgJson = "20240303"
 robolectric = "4.14.1"
@@ -32,6 +35,9 @@ androidx-compose-material-icons-extended = { group = "androidx.compose.material"
 androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+bouncycastle-prov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
+zstd-jni-aar = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstdJni" }
+commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }

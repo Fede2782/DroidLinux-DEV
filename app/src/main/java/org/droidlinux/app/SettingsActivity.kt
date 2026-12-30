@@ -10,6 +10,7 @@
 package org.droidlinux.app
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -24,6 +25,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.droidlinux.app.audio.AudioLatencyMode
+import org.droidlinux.app.backup.BackupForegroundService
+import org.droidlinux.app.backup.BackupMode
+import org.droidlinux.app.backup.BackupRestoreManager
 import org.droidlinux.app.camera.CameraBridgeService
 import org.droidlinux.app.camera.CameraLens
 import org.droidlinux.app.camera.CameraProfile
@@ -34,6 +38,8 @@ import org.droidlinux.app.prefs.SetupPrefs
 import org.droidlinux.app.runtime.ExecutionEngine
 import org.droidlinux.app.runtime.LinuxRuntime
 import org.droidlinux.app.runtime.UserProvisioner
+import org.droidlinux.app.ui.settings.BackupUiMode
+import org.droidlinux.app.ui.settings.PassphrasePromptState
 import org.droidlinux.app.ui.settings.SettingsCallbacks
 import org.droidlinux.app.ui.settings.SettingsScreen
 import org.droidlinux.app.ui.settings.SettingsUiState
@@ -50,6 +56,60 @@ import java.nio.charset.StandardCharsets
 class SettingsActivity : ComponentActivity() {
     private lateinit var prefs: SetupPrefs
     private var uiState by mutableStateOf(SettingsUiState())
+    private var pendingSafBackupUri: Uri? = null
+    private var pendingSafRestoreUri: Uri? = null
+
+    private val createBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val mode = if (uiState.backupMode == BackupUiMode.FULL) BackupMode.FULL else BackupMode.USERDATA_PKGS
+        if (uiState.backupEncrypt) {
+            pendingSafBackupUri = uri
+            pendingSafRestoreUri = null
+            uiState = uiState.copy(
+                pendingPassphrasePrompt = PassphrasePromptState(
+                    title = "Encrypt Backup (.dlbak)",
+                    description = "Enter a passphrase to encrypt this ${uiState.backupMode.label} backup with Argon2id + AES-256-GCM. It is never stored.",
+                    requireConfirmation = true,
+                )
+            )
+        } else {
+            BackupForegroundService.enqueueBackup(this, uri, mode, encrypted = false, passphrase = null)
+        }
+    }
+
+    private val openRestoreLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch(Dispatchers.IO) {
+            val inspected = runCatching {
+                contentResolver.openInputStream(uri)?.use { BackupRestoreManager.inspectHeader(it) }
+            }.getOrElse { err ->
+                withContext(Dispatchers.Main) {
+                    uiState = uiState.copy(backupStatusMessage = "Invalid .dlbak file: ${err.message}")
+                }
+                return@launch
+            }
+            if (inspected == null) return@launch
+            withContext(Dispatchers.Main) {
+                if (inspected.encrypted) {
+                    pendingSafRestoreUri = uri
+                    pendingSafBackupUri = null
+                    uiState = uiState.copy(
+                        pendingPassphrasePrompt = PassphrasePromptState(
+                            title = "Decrypt Backup (${inspected.mode.wireName})",
+                            description = "Backup for '${inspected.username.ifBlank { "user" }}' (${inspected.distro}) is encrypted. Enter its passphrase to restore.",
+                            requireConfirmation = false,
+                        )
+                    )
+                } else {
+                    BackupForegroundService.enqueueRestore(this@SettingsActivity, uri, passphrase = null)
+                }
+            }
+        }
+    }
 
     private val exportDiagnosticsLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
@@ -82,6 +142,11 @@ class SettingsActivity : ComponentActivity() {
 
         loadInitialState()
         runGpuProbe()
+        lifecycleScope.launch {
+            BackupForegroundService.state.collect { jobState ->
+                uiState = uiState.copy(backupJobState = jobState)
+            }
+        }
 
         setContent {
             DroidLinuxTheme(themeMode = uiState.themeMode) {
@@ -188,14 +253,51 @@ class SettingsActivity : ComponentActivity() {
                             uiState = uiState.copy(backupEncrypt = enc)
                         },
                         onCreateBackup = {
-                            uiState = uiState.copy(
-                                backupStatusMessage = "SAF .dlbak backup engine wires in Milestone 7 (${uiState.backupMode.label}, encrypted=${uiState.backupEncrypt})."
-                            )
+                            val tag = if (uiState.backupMode == BackupUiMode.FULL) "full" else "userdata"
+                            val filename = "droidlinux-$tag-${java.time.LocalDate.now()}.dlbak"
+                            createBackupLauncher.launch(filename)
                         },
                         onRestoreBackup = {
-                            uiState = uiState.copy(
-                                backupStatusMessage = "SAF .dlbak restore engine wires in Milestone 7."
-                            )
+                            openRestoreLauncher.launch(arrayOf("*/*"))
+                        },
+                        onCancelBackupJob = {
+                            BackupForegroundService.requestCancel(this@SettingsActivity)
+                        },
+                        onConfirmPassphrase = { passphrase ->
+                            val backupUri = pendingSafBackupUri
+                            val restoreUri = pendingSafRestoreUri
+                            pendingSafBackupUri = null
+                            pendingSafRestoreUri = null
+                            uiState = uiState.copy(pendingPassphrasePrompt = null)
+                            when {
+                                backupUri != null -> {
+                                    val mode = if (uiState.backupMode == BackupUiMode.FULL) {
+                                        BackupMode.FULL
+                                    } else {
+                                        BackupMode.USERDATA_PKGS
+                                    }
+                                    BackupForegroundService.enqueueBackup(
+                                        this@SettingsActivity,
+                                        backupUri,
+                                        mode,
+                                        encrypted = true,
+                                        passphrase = passphrase,
+                                    )
+                                }
+                                restoreUri != null -> {
+                                    BackupForegroundService.enqueueRestore(
+                                        this@SettingsActivity,
+                                        restoreUri,
+                                        passphrase = passphrase,
+                                    )
+                                }
+                            }
+                            passphrase.fill('\u0000')
+                        },
+                        onDismissPassphrasePrompt = {
+                            pendingSafBackupUri = null
+                            pendingSafRestoreUri = null
+                            uiState = uiState.copy(pendingPassphrasePrompt = null)
                         },
                         onExportDiagnostics = {
                             exportDiagnosticsLauncher.launch("droidlinux-diagnostics.txt")

@@ -89,6 +89,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import org.droidlinux.app.audio.AudioLatencyMode
+import org.droidlinux.app.backup.BackupJobState
 import org.droidlinux.app.camera.CameraLens
 import org.droidlinux.app.camera.CameraProfile
 import org.droidlinux.app.gpu.GpuBackendMode
@@ -153,7 +154,9 @@ data class SettingsUiState(
     val floatingOverlayVisible: Boolean = true,
     val backupMode: BackupUiMode = BackupUiMode.USERDATA_PKGS,
     val backupEncrypt: Boolean = true,
+    val backupJobState: BackupJobState = BackupJobState.Idle,
     val backupStatusMessage: String? = null,
+    val pendingPassphrasePrompt: PassphrasePromptState? = null,
     val diagnosticsStatusMessage: String? = null,
     val noticeText: String = "",
     val licensesMap: Map<String, String> = emptyMap(),
@@ -182,7 +185,16 @@ data class SettingsCallbacks(
     val onToggleBackupEncrypt: (Boolean) -> Unit = {},
     val onCreateBackup: () -> Unit = {},
     val onRestoreBackup: () -> Unit = {},
+    val onCancelBackupJob: () -> Unit = {},
+    val onConfirmPassphrase: (CharArray) -> Unit = {},
+    val onDismissPassphrasePrompt: () -> Unit = {},
     val onExportDiagnostics: () -> Unit = {},
+)
+
+data class PassphrasePromptState(
+    val title: String,
+    val description: String,
+    val requireConfirmation: Boolean,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -312,6 +324,14 @@ fun SettingsScreen(
             noticeText = state.noticeText,
             licensesMap = state.licensesMap,
             onDismiss = { showCreditsDialog = false },
+        )
+    }
+
+    state.pendingPassphrasePrompt?.let { prompt ->
+        BackupPassphraseDialog(
+            prompt = prompt,
+            onDismiss = callbacks.onDismissPassphrasePrompt,
+            onConfirm = callbacks.onConfirmPassphrase,
         )
     }
 }
@@ -734,8 +754,11 @@ private fun DisplaySection(state: SettingsUiState, callbacks: SettingsCallbacks)
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BackupSection(state: SettingsUiState, callbacks: SettingsCallbacks) {
+    val isRunning = state.backupJobState is BackupJobState.Running
+
     ExpressiveButtonGroupSelector(
         options = BackupUiMode.entries,
         selected = state.backupMode,
@@ -750,6 +773,7 @@ private fun BackupSection(state: SettingsUiState, callbacks: SettingsCallbacks) 
             icon = Icons.Rounded.Backup,
             checked = state.backupEncrypt,
             onCheckedChange = callbacks.onToggleBackupEncrypt,
+            enabled = !isRunning,
             position = SegmentPosition.SINGLE,
         )
     }
@@ -760,8 +784,9 @@ private fun BackupSection(state: SettingsUiState, callbacks: SettingsCallbacks) 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ExpressiveSplitActionButton(
-            primaryLabel = "Create backup",
+            primaryLabel = if (isRunning) "Working…" else "Create backup",
             primaryIcon = Icons.Rounded.Backup,
+            enabled = !isRunning,
             onPrimaryClick = callbacks.onCreateBackup,
             menuActions = listOf(
                 SplitMenuAction("Full System backup") {
@@ -774,11 +799,82 @@ private fun BackupSection(state: SettingsUiState, callbacks: SettingsCallbacks) 
                 },
             ),
         )
-        FilledTonalButton(onClick = callbacks.onRestoreBackup) {
+        FilledTonalButton(
+            onClick = callbacks.onRestoreBackup,
+            enabled = !isRunning,
+        ) {
             Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text("Restore")
         }
+    }
+
+    when (val job = state.backupJobState) {
+        is BackupJobState.Running -> {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                shape = RoundedCornerShape(20.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "${if (job.isRestore) "Restoring" else "Backing up"}: ${job.progress.phase}",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    LinearWavyProgressIndicator(
+                        progress = { job.progress.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (job.progress.currentItem.isNotBlank()) {
+                        Text(
+                            text = job.progress.currentItem,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = callbacks.onCancelBackupJob) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        }
+        is BackupJobState.Succeeded -> {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                shape = RoundedCornerShape(20.dp),
+            ) {
+                Text(
+                    text = job.summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
+        is BackupJobState.Failed -> {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                shape = RoundedCornerShape(20.dp),
+            ) {
+                Text(
+                    text = "Backup/Restore error: ${job.error}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
+        is BackupJobState.Cancelled -> {
+            Text(
+                text = "Backup/Restore cancelled.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+        BackupJobState.Idle -> Unit
     }
 
     state.backupStatusMessage?.let { msg ->
@@ -871,6 +967,68 @@ private fun ChangePasswordDialog(
                 enabled = valid,
             ) {
                 Text("Update")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun BackupPassphraseDialog(
+    prompt: PassphrasePromptState,
+    onDismiss: () -> Unit,
+    onConfirm: (CharArray) -> Unit,
+) {
+    var pass by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    val valid = if (prompt.requireConfirmation) {
+        pass.length >= 6 && pass == confirm
+    } else {
+        pass.isNotEmpty()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(prompt.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(prompt.description, style = MaterialTheme.typography.bodyMedium)
+                OutlinedTextField(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    label = { Text("Backup passphrase") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    singleLine = true,
+                )
+                if (prompt.requireConfirmation) {
+                    OutlinedTextField(
+                        value = confirm,
+                        onValueChange = { confirm = it },
+                        label = { Text("Confirm passphrase") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        isError = confirm.isNotEmpty() && confirm != pass,
+                        supportingText = {
+                            if (pass.isNotEmpty() && pass.length < 6) {
+                                Text("Use at least 6 characters")
+                            } else if (confirm.isNotEmpty() && confirm != pass) {
+                                Text("Passphrases do not match")
+                            }
+                        },
+                        singleLine = true,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(pass.toCharArray()) },
+                enabled = valid,
+            ) {
+                Text("Continue")
             }
         },
         dismissButton = {

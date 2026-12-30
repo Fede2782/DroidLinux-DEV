@@ -28,9 +28,20 @@ class DroidLinuxApp : Application() {
             setShowBadge(false)
         }
         manager.createNotificationChannel(sessionChannel)
+
+        val backupChannel = NotificationChannel(
+            CHANNEL_BACKUP,
+            "Backup & Restore",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Progress notifications for encrypted and unencrypted DroidLinux backups"
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(backupChannel)
     }
 
     companion object {
         const val CHANNEL_SESSION = "droidlinux_session"
+        const val CHANNEL_BACKUP = "droidlinux_backup"
     }
 }
