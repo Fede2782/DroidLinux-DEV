@@ -1,0 +1,86 @@
+#!/bin/sh
+# DroidLinux - Guest PipeWire + WirePlumber + Virtual Camera session launcher.
+# Adapted from DroidDeck tools/linuxfs/overlay/usr/local/bin/droiddeck-pipewire (GPL-3.0).
+# Copyright (C) 2026 DroidDeck contributors; Modified (C) 2026 DroidLinux Contributors.
+#
+# Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).
+set -u
+
+state=${XDG_RUNTIME_DIR:-/tmp}/droidlinux-pipewire
+cam_sock=${DROIDLINUX_CAM_SOCK:-/run/droidlinux/camera/cam.sock}
+
+stop() {
+    pids=$(cat "$state/pids" 2>/dev/null)
+    for pid in $pids; do kill "$pid" 2>/dev/null; done
+    alive=
+    for pid in $pids; do
+        tries=0
+        while kill -0 "$pid" 2>/dev/null; do
+            case $(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null) in Z*|X*) break ;; esac
+            [ "$tries" -lt 50 ] || { alive="$alive $pid"; break; }
+            sleep 0.1
+            tries=$((tries + 1))
+        done
+    done
+    if [ -n "$alive" ]; then
+        printf '%s\n' $alive > "$state/pids"
+        return 1
+    fi
+    rm -f "$state/pids"
+}
+
+start_apart() {
+    if [ "${DD_SPAWN_DAEMONS:-1}" = 1 ] && [ -n "${DD_SPAWN:-}" ] && [ -x /usr/local/bin/droidlinux-spawn ]; then
+        rm -f "$state/spawned"
+        rc=0
+        /usr/local/bin/droidlinux-spawn --pid-file "$state/spawned" -- "$@" || rc=$?
+        [ ! -s "$state/spawned" ] || { cat "$state/spawned" >> "$state/pids"; rm -f "$state/spawned"; }
+        case $rc in 0 | 3) return 0 ;; esac
+    fi
+    exec 7<&0
+    "$@" <&7 7<&- &
+    echo $! >> "$state/pids"
+    exec 7<&-
+}
+
+case "${1:-}" in
+start)
+    stop || { echo "droidlinux-pipewire: previous session still running" >&2; exit 1; }
+    mkdir -p "$state"
+    socket=${XDG_RUNTIME_DIR:-/tmp}/pipewire-0
+    rm -f "$socket" "$socket.lock" "$socket-manager" "$socket-manager.lock"
+
+    pw_bin=$(command -v pipewire 2>/dev/null || true)
+    wp_bin=$(command -v wireplumber 2>/dev/null || true)
+    if [ -z "$pw_bin" ]; then
+        echo "droidlinux-pipewire: pipewire binary not installed" >&2
+        exit 1
+    fi
+
+    start_apart "$pw_bin" < /dev/null
+    i=0
+    while [ ! -S "$socket" ]; do
+        i=$((i + 1))
+        [ "$i" -le 250 ] || { echo "droidlinux-pipewire: pipewire did not open $socket" >&2; stop; exit 1; }
+        sleep 0.02
+    done
+
+    if [ -n "$wp_bin" ]; then
+        start_apart "$wp_bin" < /dev/null
+    fi
+
+    # Start virtual PipeWire camera daemon if installed and Android camera socket is bound
+    if [ -x /usr/local/bin/droidlinux-camd ] && [ -S "$cam_sock" ]; then
+        start_apart /usr/local/bin/droidlinux-camd --socket "$cam_sock" < /dev/null
+    fi
+
+    echo "droidlinux-pipewire: pipewire + wireplumber + camera bridge ready at $socket"
+    ;;
+stop)
+    stop
+    ;;
+*)
+    echo "usage: droidlinux-pipewire start|stop" >&2
+    exit 2
+    ;;
+esac

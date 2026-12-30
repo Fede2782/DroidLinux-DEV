@@ -38,3 +38,6 @@ target_link_options(ddwatchdog PRIVATE -Wl,-z,noexecstack -Wl,-z,max-page-size=1
 
 # Streamlined in-process Wayland compositor + Vulkan presenter (libdroidlinuxwayland.so).
 add_subdirectory(waylandcomp)
+
+# Internal camera bridge (memfd triple-buffered ring, SCM_RIGHTS Unix socket, YUV_420_888 converter).
+add_subdirectory(camera)

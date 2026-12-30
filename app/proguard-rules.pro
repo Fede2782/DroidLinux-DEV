@@ -8,3 +8,4 @@
 -keep class org.droidlinux.app.runtime.GuestWorker* { *; }
 -keep class org.droidlinux.app.accel.** { *; }
 -keep class org.droidlinux.app.wayland.WaylandCompositor { *; }
+-keep class org.droidlinux.app.camera.CameraBridgeNative { *; }

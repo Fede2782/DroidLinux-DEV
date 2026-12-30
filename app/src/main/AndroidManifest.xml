@@ -100,6 +100,12 @@
                 android:value="Runs the user's Ubuntu 26.04 + KDE Plasma 6 Wayland desktop session locally" />
         </service>
 
+        <!-- Internal Camera Bridge Foreground Service (CameraX -> cam.sock memfd ring) -->
+        <service
+            android:name=".camera.CameraBridgeService"
+            android:exported="false"
+            android:foregroundServiceType="camera" />
+
         <!-- Modular Hardware Accelerator Bridge Services (GPU now, NPU-ready) -->
         <service
             android:name=".accel.AcceleratorBridgeService"

@@ -39,6 +39,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.droidlinux.app.audio.DirectAudioRelayComponent
+import org.droidlinux.app.audio.PulseAudioComponent
+import org.droidlinux.app.camera.CameraBridgeService
 import org.droidlinux.app.input.SessionClipboard
 import org.droidlinux.app.input.SessionTextInput
 import org.droidlinux.app.input.StylusRouter
@@ -59,11 +62,15 @@ class MainSessionActivity : ComponentActivity() {
     private lateinit var stylusRouter: StylusRouter
     private lateinit var textInput: SessionTextInput
     private lateinit var clipboard: SessionClipboard
+    private lateinit var pulseAudio: PulseAudioComponent
+    private lateinit var directAudioRelay: DirectAudioRelayComponent
     private var imeBridgeView: DesktopImeView? = null
     private var desktopSurfaceView: SurfaceView? = null
 
     private var touchModeState by mutableStateOf(TouchMode.TRACKPAD)
     private var keyboardVisibleState by mutableStateOf(false)
+    private var micEnabledState by mutableStateOf(true)
+    private var cameraEnabledState by mutableStateOf(true)
     private var stickyModifiersState by mutableStateOf<Set<Int>>(emptySet())
     private var lastMouseButtons = 0
 
@@ -78,16 +85,27 @@ class MainSessionActivity : ComponentActivity() {
         }
 
         touchModeState = TouchMode.fromKey(prefs.getTouchMode())
+        micEnabledState = prefs.isMicEnabled()
+        cameraEnabledState = prefs.isCameraEnabled()
         touchRouter = TouchInputRouter(NativeWaylandInputSink, mode = touchModeState)
         stylusRouter = StylusRouter(NativeWaylandInputSink)
         textInput = SessionTextInput(NativeWaylandInputSink)
         clipboard = SessionClipboard(this, NativeWaylandInputSink)
+
+        val audioDir = File(filesDir, "pulseaudio").apply { mkdirs() }
+        val micFifo = File(audioDir, "mic.fifo")
+        pulseAudio = PulseAudioComponent(micFifo)
+        directAudioRelay = DirectAudioRelayComponent(File(audioDir, "directaudio.sock"), micFifo)
 
         enableEdgeToEdge()
         enterImmersiveDesktop()
         startForegroundService(
             Intent(this, LinuxSessionService::class.java).setAction(LinuxSessionService.ACTION_START)
         )
+        pulseAudio.start(this)
+        directAudioRelay.start(this)
+        directAudioRelay.setMicEnabled(micEnabledState)
+        startService(Intent(this, CameraBridgeService::class.java).setAction(CameraBridgeService.ACTION_START))
 
         WaylandCompositor.setTextInputListener { active, _, _ ->
             runOnUiThread {
@@ -111,6 +129,8 @@ class MainSessionActivity : ComponentActivity() {
                         DesktopHelperOverlay(
                             touchMode = touchModeState,
                             keyboardVisible = keyboardVisibleState,
+                            micEnabled = micEnabledState,
+                            cameraEnabled = cameraEnabledState,
                             stickyModifiers = stickyModifiersState,
                             onToggleKeyboard = {
                                 if (keyboardVisibleState) hideSoftKeyboard() else showSoftKeyboard()
@@ -124,6 +144,23 @@ class MainSessionActivity : ComponentActivity() {
                                 touchModeState = next
                                 touchRouter.mode = next
                                 prefs.setTouchMode(next.key)
+                            },
+                            onToggleMic = {
+                                val next = !micEnabledState
+                                micEnabledState = next
+                                prefs.setMicEnabled(next)
+                                directAudioRelay.setMicEnabled(next)
+                                pulseAudio.setMicSuspended(!next)
+                            },
+                            onToggleCamera = {
+                                val next = !cameraEnabledState
+                                cameraEnabledState = next
+                                prefs.setCameraEnabled(next)
+                                startService(
+                                    Intent(this@MainSessionActivity, CameraBridgeService::class.java)
+                                        .setAction(CameraBridgeService.ACTION_SET_PRIVACY_MUTED)
+                                        .putExtra(CameraBridgeService.EXTRA_PRIVACY_MUTED, !next)
+                                )
                             },
                             onOpenSettings = {
                                 startActivity(Intent(this@MainSessionActivity, SettingsActivity::class.java))
@@ -150,12 +187,28 @@ class MainSessionActivity : ComponentActivity() {
         if (::clipboard.isInitialized) {
             clipboard.start()
         }
+        if (::pulseAudio.isInitialized) {
+            pulseAudio.setSinkSuspended(false)
+            pulseAudio.setMicSuspended(!micEnabledState)
+        }
+        if (::directAudioRelay.isInitialized) {
+            directAudioRelay.setOutputEnabled(true)
+            directAudioRelay.setMicEnabled(micEnabledState)
+        }
         CompositorHost.resumeVsync()
     }
 
     override fun onPause() {
         super.onPause()
         CompositorHost.pauseVsync()
+        if (::directAudioRelay.isInitialized) {
+            directAudioRelay.setMicEnabled(false)
+            directAudioRelay.setOutputEnabled(false)
+        }
+        if (::pulseAudio.isInitialized) {
+            pulseAudio.setMicSuspended(true)
+            pulseAudio.setSinkSuspended(true)
+        }
         if (::clipboard.isInitialized) {
             clipboard.stop()
         }
@@ -345,6 +398,11 @@ class MainSessionActivity : ComponentActivity() {
 
     private fun shutdownDesktopSession() {
         CompositorHost.stop()
+        if (::directAudioRelay.isInitialized) directAudioRelay.stop()
+        if (::pulseAudio.isInitialized) pulseAudio.stop()
+        startService(
+            Intent(this, CameraBridgeService::class.java).setAction(CameraBridgeService.ACTION_STOP)
+        )
         startService(
             Intent(this, LinuxSessionService::class.java).setAction(LinuxSessionService.ACTION_STOP)
         )

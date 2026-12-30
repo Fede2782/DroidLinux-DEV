@@ -60,6 +60,42 @@ class SetupPrefs(context: Context) {
         prefs.edit().putBoolean(KEY_FLOATING_OVERLAY, visible).apply()
     }
 
+    fun getAudioLatencyMode(): String = prefs.getString(KEY_AUDIO_LATENCY_MODE, "auto") ?: "auto"
+
+    fun setAudioLatencyMode(mode: String) {
+        prefs.edit().putString(KEY_AUDIO_LATENCY_MODE, mode).apply()
+    }
+
+    fun isMicEnabled(): Boolean = prefs.getBoolean(KEY_MIC_ENABLED, true)
+
+    fun setMicEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MIC_ENABLED, enabled).apply()
+    }
+
+    fun isCameraEnabled(): Boolean = prefs.getBoolean(KEY_CAMERA_ENABLED, true)
+
+    fun setCameraEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CAMERA_ENABLED, enabled).apply()
+    }
+
+    fun getCameraLens(): String = prefs.getString(KEY_CAMERA_LENS, "auto") ?: "auto"
+
+    fun setCameraLens(lens: String) {
+        prefs.edit().putString(KEY_CAMERA_LENS, lens).apply()
+    }
+
+    fun getCameraProfile(): String = prefs.getString(KEY_CAMERA_PROFILE, "720p30") ?: "720p30"
+
+    fun setCameraProfile(profile: String) {
+        prefs.edit().putString(KEY_CAMERA_PROFILE, profile).apply()
+    }
+
+    fun isV4l2ShimEnabled(): Boolean = prefs.getBoolean(KEY_V4L2_SHIM_ENABLED, true)
+
+    fun setV4l2ShimEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_V4L2_SHIM_ENABLED, enabled).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "droidlinux_prefs"
         private const val KEY_SETUP_COMPLETE = "setup_complete"
@@ -70,5 +106,11 @@ class SetupPrefs(context: Context) {
         private const val KEY_EXECUTION_ENGINE = "execution_engine"
         private const val KEY_TOUCH_MODE = "touch_mode"
         private const val KEY_FLOATING_OVERLAY = "floating_overlay_visible"
+        private const val KEY_AUDIO_LATENCY_MODE = "audio_latency_mode"
+        private const val KEY_MIC_ENABLED = "mic_enabled"
+        private const val KEY_CAMERA_ENABLED = "camera_enabled"
+        private const val KEY_CAMERA_LENS = "camera_lens"
+        private const val KEY_CAMERA_PROFILE = "camera_profile"
+        private const val KEY_V4L2_SHIM_ENABLED = "v4l2_shim_enabled"
     }
 }

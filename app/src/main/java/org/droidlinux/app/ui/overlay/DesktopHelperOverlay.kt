@@ -31,12 +31,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -61,9 +65,13 @@ import org.droidlinux.app.input.TouchMode
 fun DesktopHelperOverlay(
     touchMode: TouchMode,
     keyboardVisible: Boolean,
+    micEnabled: Boolean,
+    cameraEnabled: Boolean,
     stickyModifiers: Set<Int>,
     onToggleKeyboard: () -> Unit,
     onToggleTouchMode: () -> Unit,
+    onToggleMic: () -> Unit,
+    onToggleCamera: () -> Unit,
     onOpenSettings: () -> Unit,
     onRestartSession: () -> Unit,
     onShutdownSession: () -> Unit,
@@ -116,6 +124,18 @@ fun DesktopHelperOverlay(
                                 Icons.Rounded.TouchApp
                             },
                             contentDescription = touchMode.displayName,
+                        )
+                    }
+                    FilledTonalIconButton(onClick = onToggleMic) {
+                        Icon(
+                            imageVector = if (micEnabled) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                            contentDescription = if (micEnabled) "Mute microphone" else "Unmute microphone",
+                        )
+                    }
+                    FilledTonalIconButton(onClick = onToggleCamera) {
+                        Icon(
+                            imageVector = if (cameraEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                            contentDescription = if (cameraEnabled) "Disable camera" else "Enable camera",
                         )
                     }
                     FilledTonalIconButton(onClick = {
