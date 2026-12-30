@@ -63,6 +63,7 @@ app/src/main/assets/LICENSES/.
    - Mesa 3D Graphics Library (MIT): https://gitlab.freedesktop.org/mesa/mesa
    - virglrenderer (MIT): https://gitlab.freedesktop.org/virgl/virglrenderer
    - Wayland (MIT): https://gitlab.freedesktop.org/wayland/wayland
+   - libffi (MIT): https://github.com/libffi/libffi
    - KDE Plasma 6 / KWin (GPL-2.0-or-later): https://invent.kde.org/plasma/kwin
    - PipeWire & WirePlumber (MIT): https://gitlab.freedesktop.org/pipewire/pipewire
    - PulseAudio (LGPL-2.1-or-later): https://gitlab.freedesktop.org/pulseaudio/pulseaudio

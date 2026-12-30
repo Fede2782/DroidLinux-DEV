@@ -48,6 +48,18 @@ class SetupPrefs(context: Context) {
         prefs.edit().putString(KEY_EXECUTION_ENGINE, engine).apply()
     }
 
+    fun getTouchMode(): String = prefs.getString(KEY_TOUCH_MODE, "trackpad") ?: "trackpad"
+
+    fun setTouchMode(mode: String) {
+        prefs.edit().putString(KEY_TOUCH_MODE, mode).apply()
+    }
+
+    fun isFloatingOverlayVisible(): Boolean = prefs.getBoolean(KEY_FLOATING_OVERLAY, true)
+
+    fun setFloatingOverlayVisible(visible: Boolean) {
+        prefs.edit().putBoolean(KEY_FLOATING_OVERLAY, visible).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "droidlinux_prefs"
         private const val KEY_SETUP_COMPLETE = "setup_complete"
@@ -56,5 +68,7 @@ class SetupPrefs(context: Context) {
         private const val KEY_SUDO_REQUIRE_PASSWORD = "sudo_require_password"
         private const val KEY_GPU_BACKEND = "gpu_backend"
         private const val KEY_EXECUTION_ENGINE = "execution_engine"
+        private const val KEY_TOUCH_MODE = "touch_mode"
+        private const val KEY_FLOATING_OVERLAY = "floating_overlay_visible"
     }
 }

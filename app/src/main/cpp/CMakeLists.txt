@@ -35,3 +35,6 @@ set_target_properties(ddwatchdog PROPERTIES
 )
 target_compile_options(ddwatchdog PRIVATE -O2 -Wall -Wextra)
 target_link_options(ddwatchdog PRIVATE -Wl,-z,noexecstack -Wl,-z,max-page-size=16384)
+
+# Streamlined in-process Wayland compositor + Vulkan presenter (libdroidlinuxwayland.so).
+add_subdirectory(waylandcomp)
