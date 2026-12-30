@@ -1,0 +1,38 @@
+#!/bin/bash
+# DroidLinux - DPkg::Post-Invoke hook tracking user-installed packages and APT sources.
+# Adapted from DroidDeck tools/ubuntu/overlay-runtime/usr/share/droiddeck/apt/remember (GPL-3.0).
+# Copyright (C) 2026 DroidDeck contributors; Modified (C) 2026 DroidLinux Contributors.
+#
+# Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).
+
+dir=/usr/share/droidlinux/apt
+user_home="${DL_HOME:-}"
+if [ -z "$user_home" ] && [ -r /etc/droidlinux/user.conf ]; then
+  user_home=$(sed -n 's/^DL_HOME=//p' /etc/droidlinux/user.conf | head -n 1)
+fi
+if [ -n "$user_home" ] && [ -d "$user_home" ]; then
+  state="$user_home/.local/share/droidlinux/apt"
+else
+  state=/var/lib/droidlinux/apt-state
+fi
+
+[ -r "$dir/system-manual.txt" ] || exit 0
+[ -z "${DROIDLINUX_APT_RESTORING:-}" ] || exit 0
+
+mkdir -p "$state/sources" "$state/keyrings" 2>/dev/null || exit 0
+manual=$(apt-mark showmanual 2>/dev/null) || exit 0
+{ printf '%s\n' "$manual" | grep -vxF -f "$dir/system-manual.txt" || true; } \
+  > "$state/packages.txt.tmp" && mv -f "$state/packages.txt.tmp" "$state/packages.txt"
+
+rm -f "$state/sources"/* "$state/keyrings"/* 2>/dev/null
+for f in /etc/apt/sources.list /etc/apt/sources.list.d/* /etc/apt/keyrings/* /etc/apt/trusted.gpg.d/* /usr/share/keyrings/*; do
+  [ -f "$f" ] || continue
+  grep -qxF "$f $(sha256sum "$f" | cut -d' ' -f1)" "$dir/system-sources.txt" 2>/dev/null && continue
+  case $f in
+    /etc/apt/sources.list|/etc/apt/sources.list.d/*) to=sources ;;
+    *) to=keyrings ;;
+  esac
+  name=${f#/etc/apt/}
+  cp -f "$f" "$state/$to/$(printf '%s' "${name#/}" | tr / _)"
+done
+exit 0

@@ -96,6 +96,24 @@ class SetupPrefs(context: Context) {
         prefs.edit().putBoolean(KEY_V4L2_SHIM_ENABLED, enabled).apply()
     }
 
+    fun getLastSyncedAppVersionCode(): Long = prefs.getLong(KEY_LAST_SYNCED_VERSION_CODE, 0L)
+
+    fun setLastSyncedAppVersionCode(versionCode: Long) {
+        prefs.edit().putLong(KEY_LAST_SYNCED_VERSION_CODE, versionCode).apply()
+    }
+
+    fun isPendingCustomPackageUpgrade(): Boolean = prefs.getBoolean(KEY_PENDING_CUSTOM_UPGRADE, false)
+
+    fun setPendingCustomPackageUpgrade(pending: Boolean) {
+        prefs.edit().putBoolean(KEY_PENDING_CUSTOM_UPGRADE, pending).apply()
+    }
+
+    fun isAutoUpgradeOnAppUpdate(): Boolean = prefs.getBoolean(KEY_AUTO_UPGRADE_ON_APP_UPDATE, true)
+
+    fun setAutoUpgradeOnAppUpdate(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_UPGRADE_ON_APP_UPDATE, enabled).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "droidlinux_prefs"
         private const val KEY_SETUP_COMPLETE = "setup_complete"
@@ -112,5 +130,8 @@ class SetupPrefs(context: Context) {
         private const val KEY_CAMERA_LENS = "camera_lens"
         private const val KEY_CAMERA_PROFILE = "camera_profile"
         private const val KEY_V4L2_SHIM_ENABLED = "v4l2_shim_enabled"
+        private const val KEY_LAST_SYNCED_VERSION_CODE = "last_synced_app_version_code"
+        private const val KEY_PENDING_CUSTOM_UPGRADE = "pending_custom_package_upgrade"
+        private const val KEY_AUTO_UPGRADE_ON_APP_UPDATE = "auto_upgrade_on_app_update"
     }
 }

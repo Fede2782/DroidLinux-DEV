@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# DroidLinux - Stage 1: Build custom Ubuntu 26.04 LTS arm64 .deb packages
+# (+droidlinux<APP_VERSION_CODE>) and generate local APT repository metadata + manifest.json.
+#
+# Packages built:
+#   - Custom Mesa (PanVK-kbase Valhall JM + Zink + Mali Xwayland patches)
+#   - Custom KWin (4 nested-Wayland patches)
+#   - Custom Xwayland (Mali DRI3 explicit sync/redraw patch)
+#   - droidlinux-mali-compat (VkLayer_droidlinux_mali_compat)
+#   - droidlinux-camera (droidlinux-camd PipeWire Video/Source + libv4l2_droidlinux.so)
+#   - droidlinux-runtime & droidlinux-desktop (Protected: yes, dpkg-divert)
+#
+# Usage:
+#   tools/ubuntu/build-debs.sh [--meta-only] <out-apt-repo-dir>
+#
+# Copyright (C) 2026 DroidLinux Contributors
+# Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).
+
+set -euo pipefail
+
+META_ONLY=0
+if [[ "${1:-}" == "--meta-only" ]]; then
+  META_ONLY=1
+  shift
+fi
+
+OUT_DIR=${1:?usage: build-debs.sh [--meta-only] <out-apt-repo-dir>}
+REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+APP_VERSION_CODE=${APP_VERSION_CODE:-1}
+APP_VERSION_NAME=${APP_VERSION_NAME:-0.1.0}
+MESA_VERSION=${MESA_VERSION:-26.0.0-0ubuntu1+droidlinux${APP_VERSION_CODE}}
+KWIN_VERSION=${KWIN_VERSION:-4:6.3.0-0ubuntu1+droidlinux${APP_VERSION_CODE}}
+
+mkdir -p "$OUT_DIR"
+WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-debs.XXXXXX")
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+build_meta_deb() {
+  local pkg=$1
+  local ver=$2
+  local desc=$3
+  local protected=$4
+  local preinst=$5
+  local postrm=$6
+  local stage="$WORK_DIR/$pkg"
+
+  mkdir -p "$stage/DEBIAN"
+  cat > "$stage/DEBIAN/control" <<EOF
+Package: $pkg
+Version: $ver
+Architecture: arm64
+Maintainer: DroidLinux Contributors <noreply@droidlinux.org>
+Priority: required
+Section: metapackages
+${protected:+Protected: yes
+}Description: $desc
+ Built for DroidLinux $APP_VERSION_NAME (versionCode $APP_VERSION_CODE).
+EOF
+
+  if [[ -n "$preinst" ]]; then
+    printf '%s\n' "$preinst" > "$stage/DEBIAN/preinst"
+    chmod 0755 "$stage/DEBIAN/preinst"
+  fi
+  if [[ -n "$postrm" ]]; then
+    printf '%s\n' "$postrm" > "$stage/DEBIAN/postrm"
+    chmod 0755 "$stage/DEBIAN/postrm"
+  fi
+
+  if [[ "$pkg" == "droidlinux-runtime" ]]; then
+    mkdir -p "$stage/usr/local/bin" "$stage/etc/polkit-1/rules.d" \
+             "$stage/etc/apt/apt.conf.d" "$stage/etc/apt/preferences.d" \
+             "$stage/etc/apt/sources.list.d" "$stage/etc/pulse/client.conf.d" \
+             "$stage/usr/share/droidlinux/apt"
+    cp -f "$REPO_ROOT/tools/linuxfs/overlay/usr/local/bin/"* "$stage/usr/local/bin/"
+    cp -f "$REPO_ROOT/tools/linuxfs/overlay/etc/polkit-1/rules.d/"* "$stage/etc/polkit-1/rules.d/"
+    cp -f "$REPO_ROOT/tools/linuxfs/overlay/etc/pulse/client.conf.d/"* "$stage/etc/pulse/client.conf.d/"
+    cp -f "$REPO_ROOT/tools/ubuntu/apt/apt.conf.d/50droidlinux" "$stage/etc/apt/apt.conf.d/"
+    cp -f "$REPO_ROOT/tools/ubuntu/apt/preferences.d/droidlinux" "$stage/etc/apt/preferences.d/"
+    cp -f "$REPO_ROOT/tools/ubuntu/apt/preferences.d/droidlinux-built" "$stage/etc/apt/preferences.d/"
+    cp -f "$REPO_ROOT/tools/ubuntu/apt/sources.list.d/droidlinux.list" "$stage/etc/apt/sources.list.d/"
+    cp -f "$REPO_ROOT/tools/ubuntu/overlay-runtime/usr/share/droidlinux/apt/"* "$stage/usr/share/droidlinux/apt/"
+    chmod 0755 "$stage/usr/share/droidlinux/apt/remember" "$stage/usr/share/droidlinux/apt/restore"
+  fi
+
+  if command -v dpkg-deb >/dev/null 2>&1; then
+    dpkg-deb --root-owner-group --build "$stage" "$OUT_DIR/${pkg}_${ver}_arm64.deb" >/dev/null
+  else
+    # Fallback pure-Python ar/tar .deb builder for minimal hosts without dpkg-deb
+    "${PYTHON_BIN:-python3}" - "$stage" "$OUT_DIR/${pkg}_${ver}_arm64.deb" <<'PY'
+import io, os, sys, tarfile
+
+stage, out_deb = sys.argv[1], sys.argv[2]
+
+def make_tar_gz(root, exclude_debian=False):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            filenames.sort()
+            rel_dir = os.path.relpath(dirpath, root)
+            if exclude_debian and (rel_dir == "DEBIAN" or rel_dir.startswith("DEBIAN/")):
+                continue
+            for name in filenames:
+                full = os.path.join(dirpath, name)
+                arc = "./" + os.path.relpath(full, root).lstrip("./")
+                ti = tf.gettarinfo(full, arcname=arc)
+                ti.uid = ti.gid = 0
+                ti.uname = ti.gname = "root"
+                with open(full, "rb") as f:
+                    tf.addfile(ti, f)
+    return buf.getvalue()
+
+control_tar = make_tar_gz(os.path.join(stage, "DEBIAN"), exclude_debian=False)
+data_tar = make_tar_gz(stage, exclude_debian=True)
+
+def ar_member(name, data):
+    hdr = f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n".encode("ascii")
+    pad = b"\n" if len(data) % 2 == 1 else b""
+    return hdr + data + pad
+
+with open(out_deb, "wb") as f:
+    f.write(b"!<arch>\n")
+    f.write(ar_member("debian-binary", b"2.0\n"))
+    f.write(ar_member("control.tar.gz", control_tar))
+    f.write(ar_member("data.tar.gz", data_tar))
+PY
+  fi
+}
+
+RUNTIME_PREINST='#!/bin/sh
+set -e
+if [ "$1" = "install" ] || [ "$1" = "upgrade" ]; then
+  for bin in /usr/bin/sudo /usr/bin/pkexec; do
+    dpkg-divert --package droidlinux-runtime --add --rename --divert "${bin}.distrib" "$bin" || true
+  done
+fi'
+
+RUNTIME_POSTRM='#!/bin/sh
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+  for bin in /usr/bin/sudo /usr/bin/pkexec; do
+    dpkg-divert --package droidlinux-runtime --remove --rename --divert "${bin}.distrib" "$bin" || true
+  done
+fi'
+
+build_meta_deb "droidlinux-runtime" "1.0+droidlinux${APP_VERSION_CODE}" \
+  "DroidLinux unrooted runtime hooks, sudo/pkexec wrappers, and APT pinning" \
+  "yes" "$RUNTIME_PREINST" "$RUNTIME_POSTRM"
+
+build_meta_deb "droidlinux-desktop" "1.0+droidlinux${APP_VERSION_CODE}" \
+  "DroidLinux KDE Plasma 6 Wayland desktop environment metapackage" \
+  "yes" "" ""
+
+if [[ "$META_ONLY" -eq 0 ]]; then
+  echo "== Full source .deb builds (Mesa PanVK-kbase/Zink, KWin, Xwayland, Mali compat, Camera) =="
+  if [[ -f /.dockerenv ]] || [[ "${DROIDLINUX_IN_UBUNTU_CONTAINER:-0}" == "1" ]]; then
+    # Inside ubuntu:26.04 arm64 container: compile guest camera & Mali compat packages
+    make -C "$REPO_ROOT/tools/camera/droidlinux-camd"
+    make -C "$REPO_ROOT/tools/camera/v4l2-shim"
+    CAM_STAGE="$WORK_DIR/droidlinux-camera"
+    mkdir -p "$CAM_STAGE/DEBIAN" "$CAM_STAGE/usr/local/bin" "$CAM_STAGE/usr/local/lib"
+    cp "$REPO_ROOT/tools/camera/droidlinux-camd/droidlinux-camd" "$CAM_STAGE/usr/local/bin/"
+    cp "$REPO_ROOT/tools/camera/v4l2-shim/libv4l2_droidlinux.so" "$CAM_STAGE/usr/local/lib/"
+    cat > "$CAM_STAGE/DEBIAN/control" <<EOF
+Package: droidlinux-camera
+Version: 1.0+droidlinux${APP_VERSION_CODE}
+Architecture: arm64
+Maintainer: DroidLinux Contributors <noreply@droidlinux.org>
+Section: video
+Description: DroidLinux PipeWire virtual camera daemon and V4L2 preload shim
+EOF
+    dpkg-deb --root-owner-group --build "$CAM_STAGE" "$OUT_DIR/droidlinux-camera_1.0+droidlinux${APP_VERSION_CODE}_arm64.deb"
+
+    # Build Mesa, KWin, and Xwayland source packages with DroidLinux patches if apt-src/deb-src enabled
+    if command -v dpkg-buildpackage >/dev/null 2>&1 && grep -qE '^deb-src ' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null; then
+      for src_pkg in mesa kwin xwayland; do
+        PKG_WORK="$WORK_DIR/src-$src_pkg"
+        mkdir -p "$PKG_WORK"
+        (
+          cd "$PKG_WORK"
+          apt-get source "$src_pkg"
+          SRC_DIR=$(find . -maxdepth 1 -mindepth 1 -type d | head -n 1)
+          cd "$SRC_DIR"
+          case "$src_pkg" in
+            mesa)
+              for p in "$REPO_ROOT/tools/ubuntu/patches/mesa/"*.patch "$REPO_ROOT/tools/mali-xwayland/"mesa-*.patch; do
+                [[ -f "$p" ]] && patch -p1 < "$p"
+              done
+              ;;
+            kwin)
+              for p in "$REPO_ROOT/tools/ubuntu/patches/kwin/"*.patch; do
+                [[ -f "$p" ]] && patch -p1 < "$p"
+              done
+              ;;
+            xwayland)
+              for p in "$REPO_ROOT/tools/mali-xwayland/"xwayland-*.patch; do
+                [[ -f "$p" ]] && patch -p1 < "$p"
+              done
+              ;;
+          esac
+          dch --local "+droidlinux${APP_VERSION_CODE}" --distribution resolute "DroidLinux ${APP_VERSION_NAME} build ${APP_VERSION_CODE}"
+          DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -uc -us -j"$(nproc)"
+          cp -f ../*.deb "$OUT_DIR/"
+        )
+      done
+    else
+      echo "Note: deb-src / dpkg-buildpackage unavailable; skipping upstream Mesa/KWin/Xwayland rebuild." >&2
+    fi
+  else
+    echo "Host is not ubuntu:26.04 arm64 container; run via tools/build_all.sh or pass --meta-only." >&2
+  fi
+fi
+
+# Generate APT Packages, Release, and manifest.json deterministically
+"${PYTHON_BIN:-python3}" - "$OUT_DIR" "$APP_VERSION_CODE" "$APP_VERSION_NAME" "$MESA_VERSION" "$KWIN_VERSION" <<'PY'
+import datetime, glob, hashlib, io, json, os, sys, tarfile
+
+out_dir, ver_code, ver_name, mesa_ver, kwin_ver = sys.argv[1:6]
+debs = sorted(glob.glob(os.path.join(out_dir, "*.deb")))
+packages_stanzas = []
+manifest_entries = []
+
+def extract_control(deb_path):
+    with open(deb_path, "rb") as f:
+        magic = f.read(8)
+        if magic != b"!<arch>\n":
+            raise ValueError(f"Not an ar archive: {deb_path}")
+        while True:
+            hdr = f.read(60)
+            if len(hdr) < 60:
+                break
+            name = hdr[:16].decode("ascii", "replace").strip().rstrip("/")
+            size = int(hdr[48:58].decode("ascii").strip())
+            data = f.read(size)
+            if size % 2 == 1:
+                f.read(1)
+            if name.startswith("control.tar"):
+                mode = "r:gz" if name.endswith(".gz") else ("r:xz" if name.endswith(".xz") else "r:*")
+                with tarfile.open(fileobj=io.BytesIO(data), mode=mode) as tf:
+                    for m in tf.getmembers():
+                        if m.name in ("./control", "control"):
+                            return tf.extractfile(m).read().decode("utf-8").strip()
+    raise ValueError(f"No control file inside {deb_path}")
+
+for deb in debs:
+    rel = os.path.basename(deb)
+    raw = open(deb, "rb").read()
+    sha256 = hashlib.sha256(raw).hexdigest()
+    md5 = hashlib.md5(raw).hexdigest()
+    ctrl = extract_control(deb)
+    pkg_name = pkg_ver = ""
+    for line in ctrl.splitlines():
+        if line.startswith("Package: "): pkg_name = line.split(": ", 1)[1].strip()
+        if line.startswith("Version: "): pkg_ver = line.split(": ", 1)[1].strip()
+    stanza = f"{ctrl}\nFilename: ./{rel}\nSize: {len(raw)}\nMD5sum: {md5}\nSHA256: {sha256}\n"
+    packages_stanzas.append(stanza)
+    manifest_entries.append({
+        "package": pkg_name,
+        "version": pkg_ver,
+        "filename": rel,
+        "size": len(raw),
+        "sha256": sha256,
+    })
+
+packages_txt = "\n".join(packages_stanzas) + ("\n" if packages_stanzas else "")
+with open(os.path.join(out_dir, "Packages"), "w", encoding="utf-8") as f:
+    f.write(packages_txt)
+
+pkg_bytes = packages_txt.encode("utf-8")
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S UTC")
+release_txt = (
+    f"Origin: DroidLinux\n"
+    f"Label: DroidLinux Local APT Repository\n"
+    f"Suite: resolute\n"
+    f"Codename: resolute\n"
+    f"Date: {now}\n"
+    f"Architectures: arm64\n"
+    f"Components: main\n"
+    f"Description: DroidLinux bundled custom Mesa, KWin, Xwayland, camera, and runtime packages\n"
+    f"SHA256:\n"
+    f" {hashlib.sha256(pkg_bytes).hexdigest()} {len(pkg_bytes):16d} Packages\n"
+)
+with open(os.path.join(out_dir, "Release"), "w", encoding="utf-8") as f:
+    f.write(release_txt)
+
+manifest = {
+    "schemaVersion": 1,
+    "appVersionCode": int(ver_code),
+    "appVersionName": ver_name,
+    "mesaVersion": mesa_ver,
+    "kwinVersion": kwin_ver,
+    "generatedAtUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "packages": manifest_entries,
+}
+with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as f:
+    json.dump(manifest, f, indent=2)
+    f.write("\n")
+
+print(f"Generated local APT repo in {out_dir}: {len(manifest_entries)} .deb package(s)")
+PY
