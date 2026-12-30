@@ -52,6 +52,22 @@ data class GpuProbeReport(
 object GpuProbeEngine {
 
     /**
+     * Fast static recommendation based on detected [GpuInfo] before live Vulkan probe execution.
+     */
+    fun recommendedModeFor(gpuInfo: GpuInfo): GpuBackendMode = when {
+        gpuInfo.family.isMali && gpuInfo.hasMaliKbaseDevice && gpuInfo.panVkKbaseCovered && gpuInfo.hostVulkanAtLeast12 ->
+            GpuBackendMode.HYBRID_MALIBRIDGE_PANVK
+        gpuInfo.family.isMali && gpuInfo.hasMaliKbaseDevice && gpuInfo.panVkKbaseCovered ->
+            GpuBackendMode.PANVK_KBASE
+        gpuInfo.family.isMali && gpuInfo.hostVulkanAtLeast12 ->
+            GpuBackendMode.MALIBRIDGE
+        gpuInfo.hostVulkanAtLeast12 ->
+            GpuBackendMode.VENUS
+        else ->
+            GpuBackendMode.SOFTWARE
+    }
+
+    /**
      * Parses stdout/stderr from `droidlinux-panvk-probe` or `vulkaninfo` to classify
      * `KBASE_IOCTL_MEM_EXEC_INIT` EPERM, missing `nullDescriptor`, or valid PanVK-kbase.
      */

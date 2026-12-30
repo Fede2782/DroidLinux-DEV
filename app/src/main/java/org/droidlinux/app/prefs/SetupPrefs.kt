@@ -114,6 +114,18 @@ class SetupPrefs(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_UPGRADE_ON_APP_UPDATE, enabled).apply()
     }
 
+    fun getThemeMode(): String = prefs.getString(KEY_THEME_MODE, "system") ?: "system"
+
+    fun setThemeMode(mode: String) {
+        prefs.edit().putString(KEY_THEME_MODE, mode).apply()
+    }
+
+    fun getDesktopScalePercent(): Int = prefs.getInt(KEY_DESKTOP_SCALE_PERCENT, 125).coerceIn(100, 200)
+
+    fun setDesktopScalePercent(percent: Int) {
+        prefs.edit().putInt(KEY_DESKTOP_SCALE_PERCENT, percent.coerceIn(100, 200)).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "droidlinux_prefs"
         private const val KEY_SETUP_COMPLETE = "setup_complete"
@@ -133,5 +145,7 @@ class SetupPrefs(context: Context) {
         private const val KEY_LAST_SYNCED_VERSION_CODE = "last_synced_app_version_code"
         private const val KEY_PENDING_CUSTOM_UPGRADE = "pending_custom_package_upgrade"
         private const val KEY_AUTO_UPGRADE_ON_APP_UPDATE = "auto_upgrade_on_app_update"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_DESKTOP_SCALE_PERCENT = "desktop_scale_percent"
     }
 }
