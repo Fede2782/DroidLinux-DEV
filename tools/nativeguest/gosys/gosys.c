@@ -52,14 +52,20 @@ enum {
 };
 
 __attribute__((section(".hdr"), used))
-static const volatile struct gosys_hdr g_hdr = { .magic = "CXGOSYS1", .version = GOSYS_VERSION };
+static const volatile struct gosys_hdr g_hdr = {
+    .magic = { 'C', 'X', 'G', 'O', 'S', 'Y', 'S', '1' },
+    .version = GOSYS_VERSION,
+};
 
 // Filled by the patcher; the instructions that connect the call site to cxgo_entry
 __attribute__((section(".thunks"), used))
 static const volatile u32 g_thunks[GOSYS_THUNK_BYTES / 4];
 
 __attribute__((section(".trailer"), used))
-static const volatile struct gosys_trailer g_trailer = { .magic = "CXGOEND1", .version = GOSYS_VERSION };
+static const volatile struct gosys_trailer g_trailer = {
+    .magic = { 'C', 'X', 'G', 'O', 'E', 'N', 'D', '1' },
+    .version = GOSYS_VERSION,
+};
 
 static inline const struct gosys_hdr *hdr(void) {
     const struct gosys_hdr *h = (const struct gosys_hdr *)&g_hdr;
