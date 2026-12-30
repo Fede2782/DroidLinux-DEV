@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal terminal / desktop prompt emblem -->
+    <path
+        android:fillColor="#7CC4FA"
+        android:pathData="M28,32h52c3.31,0 6,2.69 6,6v32c0,3.31 -2.69,6 -6,6H28c-3.31,0 -6,-2.69 -6,-6V38c0,-3.31 2.69,-6 6,-6z" />
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M30,38h48v30H30z" />
+    <path
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M38,47 L46,53 L38,59" />
+    <path
+        android:strokeColor="#A7F3D0"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M52,59 L66,59" />
+</vector>

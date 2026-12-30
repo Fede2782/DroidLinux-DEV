@@ -1,0 +1,53 @@
+/*
+ * DroidLinux - Ubuntu 26.04 LTS + KDE Plasma 6 Wayland on unrooted Android.
+ * Copyright (C) 2026 DroidLinux Contributors
+ *
+ * Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).
+ */
+
+package org.droidlinux.app.prefs
+
+import android.content.Context
+
+class SetupPrefs(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isSetupComplete(): Boolean = prefs.getBoolean(KEY_SETUP_COMPLETE, false)
+
+    fun setSetupComplete(complete: Boolean) {
+        prefs.edit().putBoolean(KEY_SETUP_COMPLETE, complete).apply()
+    }
+
+    fun getUsername(): String = prefs.getString(KEY_USERNAME, "") ?: ""
+
+    fun setUsername(username: String) {
+        prefs.edit().putString(KEY_USERNAME, username).apply()
+    }
+
+    fun getFullName(): String = prefs.getString(KEY_FULL_NAME, "") ?: ""
+
+    fun setFullName(fullName: String) {
+        prefs.edit().putString(KEY_FULL_NAME, fullName).apply()
+    }
+
+    fun isSudoPasswordRequired(): Boolean = prefs.getBoolean(KEY_SUDO_REQUIRE_PASSWORD, true)
+
+    fun setSudoPasswordRequired(required: Boolean) {
+        prefs.edit().putBoolean(KEY_SUDO_REQUIRE_PASSWORD, required).apply()
+    }
+
+    fun getGpuBackend(): String = prefs.getString(KEY_GPU_BACKEND, "auto") ?: "auto"
+
+    fun setGpuBackend(backend: String) {
+        prefs.edit().putString(KEY_GPU_BACKEND, backend).apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "droidlinux_prefs"
+        private const val KEY_SETUP_COMPLETE = "setup_complete"
+        private const val KEY_USERNAME = "linux_username"
+        private const val KEY_FULL_NAME = "linux_full_name"
+        private const val KEY_SUDO_REQUIRE_PASSWORD = "sudo_require_password"
+        private const val KEY_GPU_BACKEND = "gpu_backend"
+    }
+}

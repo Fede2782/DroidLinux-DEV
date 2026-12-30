@@ -1,0 +1,32 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties
+*.iml
+.idea/
+.kotlin/
+
+# Signing & local overrides
+.signing.env
+*.keystore
+*.jks
+*.p12
+
+# Generated distribution & caches
+out/
+dist/
+*.apk
+*.aab
+*.zip
+*.patch
+*.tar.zst
+*.tar.xz
+
+# Editor / OS clutter
+.DS_Store
+Thumbs.db
+*~
+*.swp
+.vscode/

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DroidLinux</string>
+    <string name="settings_title">DroidLinux Settings</string>
+    <string name="setup_title">DroidLinux Setup</string>
+    <string name="shortcut_settings_short">Settings</string>
+    <string name="shortcut_settings_long">DroidLinux Settings</string>
+    <string name="session_notification_channel_name">Linux Desktop Session</string>
+    <string name="session_notification_channel_desc">Keeps your Ubuntu 26.04 + KDE Plasma 6 desktop running in the background.</string>
+    <string name="session_notification_title">DroidLinux Desktop Active</string>
+    <string name="session_notification_body">Ubuntu 26.04 LTS · KDE Plasma 6 Wayland</string>
+</resources>
