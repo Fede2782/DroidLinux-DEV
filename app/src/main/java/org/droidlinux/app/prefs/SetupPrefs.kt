@@ -42,6 +42,12 @@ class SetupPrefs(context: Context) {
         prefs.edit().putString(KEY_GPU_BACKEND, backend).apply()
     }
 
+    fun getExecutionEngine(): String = prefs.getString(KEY_EXECUTION_ENGINE, "native") ?: "native"
+
+    fun setExecutionEngine(engine: String) {
+        prefs.edit().putString(KEY_EXECUTION_ENGINE, engine).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "droidlinux_prefs"
         private const val KEY_SETUP_COMPLETE = "setup_complete"
@@ -49,5 +55,6 @@ class SetupPrefs(context: Context) {
         private const val KEY_FULL_NAME = "linux_full_name"
         private const val KEY_SUDO_REQUIRE_PASSWORD = "sudo_require_password"
         private const val KEY_GPU_BACKEND = "gpu_backend"
+        private const val KEY_EXECUTION_ENGINE = "execution_engine"
     }
 }

@@ -17,12 +17,12 @@ local.properties
 # Generated distribution & caches
 out/
 dist/
-*.apk
-*.aab
-*.zip
-*.patch
-*.tar.zst
-*.tar.xz
+/*.apk
+/*.aab
+/*.zip
+/*.patch
+/*.tar.zst
+/*.tar.xz
 
 # Editor / OS clutter
 .DS_Store

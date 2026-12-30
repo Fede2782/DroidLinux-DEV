@@ -1,0 +1,29 @@
+#!/bin/bash
+# DroidLinux pkexec wrapper honoring /etc/droidlinux/sudo-policy for KDE Plasma elevation.
+# Adapted from DroidDeck tools/ubuntu/overlay-runtime/usr/local/bin/pkexec (GPL-3.0).
+# Copyright (C) 2026 DroidDeck contributors; Modified (C) 2026 DroidLinux Contributors.
+
+set -o pipefail
+while [ $# -gt 0 ]; do
+  case $1 in
+    --version) echo "pkexec version 126 (droidlinux)"; exit 0 ;;
+    --help) echo "usage: pkexec [--user username] [PROGRAM] [ARGUMENTS...]"; exit 0 ;;
+    --disable-internal-agent|--keep-cwd) shift ;;
+    --user)
+      [ $# -ge 2 ] || exit 127
+      case $2 in root|0) ;; *) echo "pkexec: no user $2" >&2; exit 127 ;; esac
+      shift 2
+      ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+
+[ $# -gt 0 ] || set -- "$(getent passwd root 2>/dev/null | cut -d: -f7 || echo /bin/bash)"
+
+# Delegate authentication + elevation to /usr/local/bin/sudo (using ksshaskpass when GUI is available).
+if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && [ -x /usr/bin/ksshaskpass ] && [ -z "${SUDO_ASKPASS:-}" ]; then
+  export SUDO_ASKPASS=/usr/bin/ksshaskpass
+  exec /usr/local/bin/sudo -A -E -- "$@"
+fi
+exec /usr/local/bin/sudo -E -- "$@"

@@ -1,0 +1,10 @@
+/*
+ * DroidLinux Polkit rule for KDE Plasma administrative actions.
+ * Generated/updated by UserProvisioner when "Require password for sudo" is toggled.
+ * Default: require user authentication (AUTH_SELF_KEEP) for members of the sudo group.
+ */
+polkit.addRule(function(action, subject) {
+    if (subject.isInGroup("sudo")) {
+        return polkit.Result.AUTH_SELF_KEEP;
+    }
+});
