@@ -199,7 +199,7 @@ jobs:
               bash /tmp/tools/proot/build-fastpath.sh /out-linuxfs/libddfastpath.so aarch64-linux-gnu-gcc
 
               cp -a /src/external/MaliBridge /tmp/MaliBridge
-              printf '#!/bin/sh\nexec aarch64-linux-gnu-gcc -std=gnu11 -Wl,-z,max-page-size=16384 "$@"\n' > /tmp/arm64-gnu11-gcc
+              printf "%s\n" "#!/bin/sh" "exec aarch64-linux-gnu-gcc -std=gnu11 -Wl,-z,max-page-size=16384 \"\$@\"" > /tmp/arm64-gnu11-gcc
               chmod +x /tmp/arm64-gnu11-gcc
               mkdir -p /tmp/mb-stage
               STRIP=aarch64-linux-gnu-strip bash /tmp/MaliBridge/scripts/build-client-linux.sh /tmp/mb-stage /tmp/arm64-gnu11-gcc
