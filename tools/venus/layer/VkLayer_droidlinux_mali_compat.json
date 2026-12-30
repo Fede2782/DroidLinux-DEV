@@ -1,0 +1,17 @@
+{
+    "file_format_version": "1.2.0",
+    "layer": {
+        "name": "VK_LAYER_DROIDLINUX_mali_compat",
+        "type": "GLOBAL",
+        "library_path": "/usr/local/lib/droidlinux-mali/libVkLayer_droidlinux_mali_compat.so",
+        "api_version": "1.4.357",
+        "implementation_version": "1",
+        "description": "DroidLinux Mali compatibility Vulkan layer (SPIR-V 1.3 lowering, Zink geometryShader suppression for r38p1, dualSrcBlend emulation)",
+        "functions": {
+            "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
+        },
+        "disable_environment": {
+            "DROIDLINUX_MALI_COMPAT_DISABLE": "1"
+        }
+    }
+}

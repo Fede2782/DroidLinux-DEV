@@ -1,0 +1,39 @@
+#!/bin/sh
+# DroidLinux PanVK-kbase boot-time hardware probe.
+# Verifies /dev/mali0 access, checks KBASE_IOCTL_MEM_EXEC_INIT for kernel EPERM,
+# and verifies DRIVER_ID_MESA_PANVK + nullDescriptor for Mesa Zink OpenGL.
+# Copyright (C) 2026 DroidLinux Contributors (GPL-3.0-or-later).
+set -eu
+
+icd=${1:-/usr/share/vulkan/icd.d/panfrost_icd.aarch64.json}
+if [ ! -c /dev/mali0 ]; then
+  echo "PROBE_FAIL=NO_MALI_DEVICE"
+  exit 1
+fi
+if [ ! -r "$icd" ]; then
+  echo "PROBE_FAIL=NO_PANVK_ICD"
+  exit 1
+fi
+
+out=$(LC_ALL=C VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" timeout 5 /usr/bin/vulkaninfo 2>&1) || rc=$?
+rc=${rc:-0}
+
+if printf '%s\n' "$out" | grep -qi "MEM_EXEC_INIT"; then
+  echo "PROBE_FAIL=KBASE_MEM_EXEC_INIT_EPERM"
+  exit 1
+fi
+if [ "$rc" -ne 0 ]; then
+  echo "PROBE_FAIL=VULKANINFO_EXIT_$rc"
+  exit 1
+fi
+if ! printf '%s\n' "$out" | grep -Eq '^[[:space:]]*driverID[[:space:]]*=[[:space:]]*DRIVER_ID_MESA_PANVK'; then
+  echo "PROBE_FAIL=WRONG_DRIVER_ID"
+  exit 1
+fi
+if ! printf '%s\n' "$out" | grep -Eq '^[[:space:]]*nullDescriptor[[:space:]]*=[[:space:]]*true'; then
+  echo "PROBE_FAIL=NO_NULL_DESCRIPTOR"
+  exit 1
+fi
+
+echo "PROBE_OK=PANVK_KBASE"
+exit 0

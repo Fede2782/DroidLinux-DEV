@@ -1,0 +1,63 @@
+#!/bin/sh
+# DroidLinux Hybrid GPU mode configurator:
+# Routes kwin_wayland to MaliBridge while desktop applications and Xwayland use PanVK-kbase
+# via Vulkan loader per-executable vk_loader_settings.json.
+# Adapted from DroidDeck tools/linuxfs/overlay/usr/local/bin/droiddeck-kwin-vulkan (GPL-3.0).
+# Copyright (C) 2026 DroidDeck contributors; Modified (C) 2026 DroidLinux Contributors.
+set -eu
+
+client=${DL_PANVK_ICD:-/usr/share/vulkan/icd.d/panfrost_icd.aarch64.json}
+socket=${VKBRIDGE_SOCKET:-}
+bridge=${DL_MALIBRIDGE_ICD:-/usr/local/share/vkbridge/droidbridge_icd.json}
+[ -S "$socket" ] && [ -r "$bridge" ] && [ -r "$client" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] || exit 1
+
+export VK_DRIVER_FILES="$client" VK_ICD_FILENAMES="$client"
+
+driver_is() {
+  info=$(LC_ALL=C timeout 8 /usr/bin/vulkaninfo ${2---summary} 2>/dev/null) || return 1
+  ids=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*driverID[[:space:]]*=[[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p' | sort -u)
+  [ "$ids" = "$1" ]
+}
+
+driver_is DRIVER_ID_MESA_PANVK '' || exit 1
+if ! printf '%s\n' "$info" | grep -Eq '^[[:space:]]*nullDescriptor[[:space:]]*=[[:space:]]*true'; then
+  echo "droidlinux-kwin-vulkan: PanVK lacks nullDescriptor required by Zink; skipping hybrid mode" >&2
+  exit 1
+fi
+
+config="$XDG_RUNTIME_DIR/droidlinux-kwin-vulkan"
+relative="vulkan/loader_settings.d/vk_loader_settings.json"
+mkdir -p "$config/${relative%/*}"
+exec 9>"$config/lock"
+flock -n 9 || exit 1
+
+probe=$(mktemp -d "$config/probe.XXXXXXXX")
+endpoint="$XDG_RUNTIME_DIR/vkbridge.sock"
+linked=false
+cleanup() {
+  rm -rf -- "$probe"
+  if [ "$linked" = true ]; then rm -f -- "$endpoint"; fi
+}
+trap cleanup EXIT
+
+if ! [ "$endpoint" -ef "$socket" ]; then
+  ln -sT -- "$socket" "$endpoint" || exit 1
+  linked=true
+fi
+unset VKBRIDGE_SOCKET
+export XDG_CONFIG_DIRS="$probe:${XDG_CONFIG_DIRS:-/etc/xdg}"
+mkdir -p "$probe/${relative%/*}"
+
+write_profile() {
+  printf '{"file_format_version":"1.0.0","settings":{"app_keys":["%s"],"additional_drivers_use_exclusively":true,"additional_drivers":[{"path":"%s"}]}}\n' \
+    "$1" "$bridge" > "$probe/$relative"
+}
+
+write_profile /usr/bin/vulkaninfo
+if ! driver_is DRIVER_ID_ARM_PROPRIETARY; then
+  echo "droidlinux-kwin-vulkan: per-executable MaliBridge probe failed" >&2
+  exit 1
+fi
+write_profile /usr/bin/kwin_wayland
+mv -fT -- "$probe/$relative" "$config/$relative"
+linked=false

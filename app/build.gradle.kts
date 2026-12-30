@@ -81,6 +81,31 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+
+    val maliBridgeDir = rootProject.file("external/MaliBridge")
+    val vkbridgeJniLibsDir = layout.buildDirectory.dir("vkbridgeJniLibs")
+    if (maliBridgeDir.resolve("scripts/build-server-android.sh").isFile) {
+        val buildVkBridgeServer = tasks.register<Exec>("buildVkBridgeServer") {
+            description = "Builds MaliBridge server binaries (libvkbridge_server.so, libvkbridge_jni.so) with 16 KiB alignment."
+            inputs.dir(maliBridgeDir.resolve("common"))
+            inputs.dir(maliBridgeDir.resolve("server"))
+            inputs.dir(maliBridgeDir.resolve("third_party"))
+            inputs.file(maliBridgeDir.resolve("scripts/build-server-android.sh"))
+            inputs.dir(rootProject.file("tools/malibridge"))
+            outputs.dir(vkbridgeJniLibsDir)
+            commandLine(
+                "bash",
+                rootProject.file("tools/malibridge/build-server.sh").absolutePath,
+                maliBridgeDir.absolutePath,
+                androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath,
+                vkbridgeJniLibsDir.get().asFile.absolutePath,
+            )
+        }
+        sourceSets["main"].jniLibs.directories.add(vkbridgeJniLibsDir.get().asFile.absolutePath)
+        tasks.named("preBuild").configure {
+            dependsOn(buildVkBridgeServer)
+        }
+    }
 }
 
 dependencies {
