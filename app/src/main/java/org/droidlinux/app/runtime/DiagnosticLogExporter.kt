@@ -24,6 +24,7 @@ object DiagnosticLogExporter {
         val root = LinuxRuntime.rootDir(context)
         val assets = AssetIntegrityChecker.check(context, root)
         val pro = DroidLinuxPrefs.cachedUbuntuProStatus(context)
+        val localeCfg = SystemEnvironmentSync.resolveHostConfig(context)
 
         val logcatTail = runCatching {
             val proc = ProcessBuilder("logcat", "-d", "-t", "200", "*:I").redirectErrorStream(true).start()
@@ -49,6 +50,13 @@ object DiagnosticLogExporter {
                 .append(", esm-infra=").append(pro.esmInfraEnabled)
                 .append(", esm-apps=").append(pro.esmAppsEnabled)
                 .append(", expires=").append(pro.expiresAt ?: "n/a").append('\n')
+            append("Locale & Regional: android=").append(localeCfg.bcp47Tag)
+                .append(" (perApp=").append(localeCfg.isPerAppOverride).append(")")
+                .append(", linux=").append(localeCfg.posixLocale)
+                .append(", packs=").append(localeCfg.languagePackPackages.joinToString("+"))
+                .append(", xkb=").append(localeCfg.xkbLayout)
+                .append(if (localeCfg.xkbVariant.isNotEmpty()) "(${localeCfg.xkbVariant})" else "")
+                .append(", tz=").append(localeCfg.timezoneId).append('\n')
             append("\n--- Asset Integrity ---\n")
             assets.items.forEach { item ->
                 append(if (item.present) "[OK] " else "[MISSING/${item.severity}] ")

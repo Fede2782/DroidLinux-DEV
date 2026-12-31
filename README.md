@@ -13,6 +13,7 @@ DroidLinux is an open-source, **no-root** Android application (targeting **Andro
 - **Multi-Tab Terminal UI**: Boots directly into `/home/<username>` as your configured non-root Linux user inside a real PTY with unlimited tabs, extra-keys bar (`Esc`, `Tab`, `Ctrl`, `Alt`, arrows, `Home`/`End`/`PgUp`/`PgDn`), pinch-to-zoom, copy/paste, and strict display-cutout + rounded-corner safe insets.
 - **First-Boot Setup Wizard (Material 3 Expressive)**: Asset integrity check, permissions (`POST_NOTIFICATIONS` + optional Ignore Battery Optimizations), real non-root Linux user provisioning (Full Name, Username, Password, hardware/desktop groups, configurable `sudo` password requirement), optional **Ubuntu Pro** attachment enabling **exclusively `esm-infra` and `esm-apps`** for 10 years of userspace security updates, and streaming rootfs extraction with Wavy Progress Indicator.
 - **Material 3 Expressive Settings UI**: Accessible from First-Boot, launcher long-press shortcut (`Settings`), Android App Info → **"Configure in app"**, and the Terminal toolbar.
+- **Android 13+ Per-App Language, Keyboard & Timezone Sync**: Declares `android:localeConfig` so users can choose a custom language for DroidLinux in Android Settings; automatically installs matching Ubuntu `language-pack-*` packages at setup and on language changes, configures `/etc/default/locale` & `/etc/default/keyboard` (XKB layout), and syncs `tzdata` (`/etc/timezone` + `/etc/localtime` + `TZ`).
 - **Native Userland + `GuestWorkers` + PRoot Fallback**: Runs Ubuntu 26.04 `arm64` natively via `libddexec.so` (16 KiB aligned static PIE) and `libddnatv-hook.so` (generalized for real users and supplementary groups) with `:g0`…`:g127` phantom-process bypass workers, dynamic DNS publishing, and optional PRoot fallback.
 - **Graceful Missing-Asset Handling**: `AssetIntegrityChecker` verifies staged rootfs and native packages before launch. If an APK is built without running `packages/build-packages.sh`, the app displays a clear Material 3 Expressive warning screen with exact build instructions instead of crashing.
 
@@ -54,7 +55,9 @@ packages/build-packages.sh --milestone 1 --stage-for-gradle
 packages/build-packages.sh --milestone 1 --container-engine podman --stage-for-gradle
 packages/build-packages.sh --milestone 1 --container-engine docker --stage-for-gradle
 
-# 2. Build a full Milestone 1 Release APK (enforcing staged assets):
+# 2. Build a full Milestone 1 Release APK (enforcing staged assets).
+#    Optional automatic signing: provide DROIDLINUX_KEYSTORE / DROIDLINUX_KEYSTORE_PASSWORD /
+#    DROIDLINUX_KEY_ALIAS / DROIDLINUX_KEY_PASSWORD env vars or a gitignored keystore.properties file:
 ./gradlew :app:assembleRelease -PrequireAllPackages=true
 
 # 3. Fast UI/Kotlin Debug APK (compiles without staging rootfs; app warns cleanly at runtime):

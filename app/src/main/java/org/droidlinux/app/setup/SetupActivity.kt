@@ -85,6 +85,7 @@ import org.droidlinux.app.runtime.DroidLinuxPrefs
 import org.droidlinux.app.runtime.LinuxNetworkLinkComponent
 import org.droidlinux.app.runtime.LinuxRuntime
 import org.droidlinux.app.runtime.NativeGuest
+import org.droidlinux.app.runtime.SystemEnvironmentSync
 import org.droidlinux.app.runtime.UbuntuProManager
 import org.droidlinux.app.runtime.UbuntuProStatus
 import org.droidlinux.app.runtime.UserProvisioner
@@ -253,10 +254,25 @@ private fun SetupWizardHost(
                     password = ""
                     confirmPassword = ""
 
+                    // Phase 4b: Sync Android per-app language, install Ubuntu language packs,
+                    // configure /etc/default/keyboard, and apply tzdata timezone.
+                    provisioningProgress = 0.87f
+                    val hostLocale = SystemEnvironmentSync.resolveHostConfig(context)
+                    val syncRes = SystemEnvironmentSync.syncAndInstall(
+                        context = context,
+                        rootDir = root,
+                        config = hostLocale,
+                    ) { status ->
+                        provisioningStatus = status
+                    }
+                    if (syncRes.warning != null) {
+                        provisioningStatus = syncRes.warning
+                    }
+
                     // Phase 5: Optional Ubuntu Pro attachment (exclusively esm-infra & esm-apps).
                     val trimmedToken = proToken.trim()
                     if (trimmedToken.isNotEmpty()) {
-                        provisioningProgress = 0.90f
+                        provisioningProgress = 0.94f
                         provisioningStatus = "Attaching Ubuntu Pro (esm-infra & esm-apps)…"
                         val status = UbuntuProManager.attach(context, trimmedToken)
                         proAttachResult = status

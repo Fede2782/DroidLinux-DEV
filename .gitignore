@@ -29,6 +29,12 @@ app/src/main/assets/nativeguest/
 app/src/main/jniLibs/arm64-v8a/libproot.so
 app/src/main/jniLibs/arm64-v8a/libproot-loader.so
 
+# Signing credentials (never commit keystores or passwords)
+keystore.properties
+*.jks
+*.keystore
+*.p12
+
 # OS & editor files
 __pycache__/
 *.pyc

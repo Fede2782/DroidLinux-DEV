@@ -172,6 +172,7 @@ object NativeGuest {
         val fullName = DroidLinuxPrefs.fullName(context)
         val hostname = DroidLinuxPrefs.hostname(context)
         val hostBinary = resolveGuestExecutable(root, guestProgram)
+        val localeCfg = SystemEnvironmentSync.resolveHostConfig(context)
 
         val env = linkedMapOf(
             "DDNATV_ROOT" to root.path,
@@ -192,8 +193,12 @@ object NativeGuest {
             "HOME" to homeDir,
             "SHELL" to "/bin/bash",
             "TERM" to "xterm-256color",
-            "LANG" to "en_US.UTF-8",
-            "LC_ALL" to "en_US.UTF-8",
+            "LANG" to localeCfg.posixLocale,
+            "LANGUAGE" to localeCfg.languageEnv,
+            "LC_ALL" to localeCfg.posixLocale,
+            "TZ" to localeCfg.timezoneId,
+            "XKB_DEFAULT_LAYOUT" to localeCfg.xkbLayout,
+            "XKB_DEFAULT_VARIANT" to localeCfg.xkbVariant,
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         )
 
@@ -218,6 +223,7 @@ object NativeGuest {
     ): Pair<List<String>, Map<String, String>> {
         val username = DroidLinuxPrefs.username(context)
         val homeDir = if (asRoot) "/root" else "/home/$username"
+        val localeCfg = SystemEnvironmentSync.resolveHostConfig(context)
         val cmd = mutableListOf(
             LinuxRuntime.prootBinary(context).path,
             "--link2symlink",
@@ -244,12 +250,16 @@ object NativeGuest {
             "HOME" to homeDir,
             "SHELL" to "/bin/bash",
             "TERM" to "xterm-256color",
-            "LANG" to "en_US.UTF-8",
-            "LC_ALL" to "en_US.UTF-8",
+            "LANG" to localeCfg.posixLocale,
+            "LANGUAGE" to localeCfg.languageEnv,
+            "LC_ALL" to localeCfg.posixLocale,
+            "TZ" to localeCfg.timezoneId,
+            "XKB_DEFAULT_LAYOUT" to localeCfg.xkbLayout,
+            "XKB_DEFAULT_VARIANT" to localeCfg.xkbVariant,
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         )
         env.putAll(extraEnv)
-        return cmd to env
+        return cmd to env.filterValues { it.isNotEmpty() }
     }
 
     /**

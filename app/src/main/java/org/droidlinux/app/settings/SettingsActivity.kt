@@ -6,6 +6,7 @@ package org.droidlinux.app.settings
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
@@ -58,6 +60,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +77,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +90,7 @@ import org.droidlinux.app.runtime.DroidLinuxPrefs
 import org.droidlinux.app.runtime.ExecutionEngine
 import org.droidlinux.app.runtime.LinuxRuntime
 import org.droidlinux.app.runtime.NativeGuest
+import org.droidlinux.app.runtime.SystemEnvironmentSync
 import org.droidlinux.app.runtime.ThemeMode
 import org.droidlinux.app.runtime.UbuntuProManager
 import org.droidlinux.app.runtime.UserProvisioner
@@ -156,12 +164,44 @@ private fun SettingsScreen(
     var proStatus by remember { mutableStateOf(DroidLinuxPrefs.cachedUbuntuProStatus(context)) }
     var proBusy by remember { mutableStateOf(false) }
 
+    var localeConfig by remember { mutableStateOf(SystemEnvironmentSync.resolveHostConfig(context)) }
+    var localeSyncBusy by remember { mutableStateOf(false) }
+    var localeSyncNote by remember { mutableStateOf<String?>(null) }
+    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+
+    // Re-read Android per-app language, keyboard, and timezone whenever Settings resumes
+    // (for example, immediately after returning from Android's per-app Language picker).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, rootfsReady) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val updated = SystemEnvironmentSync.resolveHostConfig(context)
+                localeConfig = updated
+                if (rootfsReady && !localeSyncBusy && SystemEnvironmentSync.needsSync(context, updated)) {
+                    localeSyncBusy = true
+                    localeSyncNote = "Detected language/timezone change; syncing…"
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            SystemEnvironmentSync.syncAndInstall(context, rootDir, updated) { status ->
+                                localeSyncNote = status
+                            }
+                        }
+                        localeSyncBusy = false
+                        localeSyncNote = res.warning ?: res.message
+                        feedbackMessage = res.message
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showAttachProDialog by remember { mutableStateOf(false) }
     var showDetachProDialog by remember { mutableStateOf(false) }
     var legalDialogTitle by remember { mutableStateOf<String?>(null) }
     var legalDialogBody by remember { mutableStateOf("") }
-    var feedbackMessage by remember { mutableStateOf<String?>(null) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -377,7 +417,76 @@ private fun SettingsScreen(
                 }
 
                 // =====================================================================
-                // 3. Terminal & Appearance
+                // 3. Language, Keyboard & Timezone (Android 13+ Per-App Language Sync)
+                // =====================================================================
+                ExpressiveSectionHeader("Language, Keyboard & Timezone")
+                ExpressiveSegmentedGroup {
+                    if (localeSyncBusy) {
+                        LinearWavyProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                        )
+                    }
+                    val langSource = if (localeConfig.isPerAppOverride) "Android per-app language" else "Android system language"
+                    ExpressiveSettingItem(
+                        title = "App Language (${localeConfig.displayName})",
+                        subtitle = "$langSource (${localeConfig.bcp47Tag}) — tap to choose a custom language in Android Settings",
+                        leadingIcon = Icons.Rounded.Language,
+                        showDivider = true,
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_APP_LOCALE_SETTINGS,
+                                Uri.parse("package:${context.packageName}"),
+                            )
+                            runCatching { context.startActivity(intent) }
+                        },
+                    )
+                    ExpressiveSettingItem(
+                        title = "Synced Linux Environment",
+                        subtitle = buildString {
+                            append("Locale: ").append(localeConfig.posixLocale)
+                            append(" (").append(localeConfig.languagePackPackages.joinToString(", ")).append(")\n")
+                            append("Keyboard: ").append(localeConfig.xkbLayout)
+                            if (localeConfig.xkbVariant.isNotEmpty()) append(" (").append(localeConfig.xkbVariant).append(")")
+                            append(" • Timezone: ").append(localeConfig.timezoneId)
+                            if (!localeSyncNote.isNullOrBlank()) {
+                                append("\n").append(localeSyncNote)
+                            }
+                        },
+                        leadingIcon = Icons.Rounded.Keyboard,
+                        showDivider = true,
+                    )
+                    ExpressiveSettingItem(
+                        title = "Install Language Pack & Sync Now",
+                        subtitle = if (rootfsReady) {
+                            "Installs Ubuntu language packages and updates /etc/default/locale, /etc/default/keyboard, and tzdata"
+                        } else {
+                            "Complete Setup first"
+                        },
+                        leadingIcon = Icons.Rounded.Refresh,
+                        enabled = rootfsReady && !localeSyncBusy,
+                        onClick = {
+                            localeSyncBusy = true
+                            val current = SystemEnvironmentSync.resolveHostConfig(context)
+                            localeConfig = current
+                            localeSyncNote = "Starting language, keyboard & tzdata sync…"
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    SystemEnvironmentSync.syncAndInstall(context, rootDir, current) { status ->
+                                        localeSyncNote = status
+                                    }
+                                }
+                                localeSyncBusy = false
+                                localeSyncNote = res.warning ?: res.message
+                                feedbackMessage = res.message
+                            }
+                        },
+                    )
+                }
+
+                // =====================================================================
+                // 4. Terminal & Appearance
                 // =====================================================================
                 ExpressiveSectionHeader("Terminal & Appearance")
                 ExpressiveSegmentedGroup {

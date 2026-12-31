@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fede2782
 
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -9,6 +11,20 @@ plugins {
 val requireAllPackages = providers.gradleProperty("requireAllPackages")
     .map { it.equals("true", ignoreCase = true) }
     .orElse(false)
+
+// Load optional release signing config from root keystore.properties (gitignored)
+// or environment variables (DROIDLINUX_KEYSTORE, DROIDLINUX_KEYSTORE_PASSWORD,
+// DROIDLINUX_KEY_ALIAS, DROIDLINUX_KEY_PASSWORD). Environment variables take precedence.
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
+fun signingValue(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "org.droidlinux.app"
@@ -47,8 +63,24 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val storePath = signingValue("DROIDLINUX_KEYSTORE", "storeFile")
+            if (storePath != null) {
+                storeFile = file(storePath)
+                storePassword = signingValue("DROIDLINUX_KEYSTORE_PASSWORD", "storePassword")
+                keyAlias = signingValue("DROIDLINUX_KEY_ALIAS", "keyAlias")
+                keyPassword = signingValue("DROIDLINUX_KEY_PASSWORD", "keyPassword")
+                    ?: storePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (signingConfigs.getByName("release").storeFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

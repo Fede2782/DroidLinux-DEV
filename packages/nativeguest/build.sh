@@ -44,8 +44,25 @@ git -C "${WORK_DIR}/droiddeck" sparse-checkout init --cone
 git -C "${WORK_DIR}/droiddeck" sparse-checkout set tools/nativeguest tools/proot
 git -C "${WORK_DIR}/droiddeck" checkout "$DROIDDECK_COMMIT"
 
-# 2. Apply DroidLinux's generalized identity.c (real user + /etc/group supplementary groups).
+# 2. Apply DroidLinux's generalized identity.c (real user + /etc/group supplementary groups)
+#    and fix GCC 15 -Werror=unterminated-string-initialization in upstream gosys/gosys.c
+#    where 8-byte char magic arrays were initialized with 8-char string literals.
 cp -f "${HERE}/identity_generalized.c" "${WORK_DIR}/droiddeck/tools/nativeguest/hook/identity.c"
+
+python3 - "${WORK_DIR}/droiddeck/tools/nativeguest/gosys/gosys.c" <<'PY'
+import pathlib, sys
+gosys_path = pathlib.Path(sys.argv[1])
+text = gosys_path.read_text(encoding="utf-8")
+replacements = [
+    ('.magic = "CXGOSYS1"', ".magic = { 'C','X','G','O','S','Y','S','1' }"),
+    ('.magic = "CXGOEND1"', ".magic = { 'C','X','G','O','E','N','D','1' }"),
+]
+for old, new in replacements:
+    if old not in text:
+        raise SystemExit(f"Expected magic initializer not found in {gosys_path}: {old}")
+    text = text.replace(old, new, 1)
+gosys_path.write_text(text, encoding="utf-8")
+PY
 
 # 3. Compile libddnatv-hook.so (arm64 glibc, 16 KiB ELF alignment).
 if command -v "$CC_AARCH64" >/dev/null 2>&1; then

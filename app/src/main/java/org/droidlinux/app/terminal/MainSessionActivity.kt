@@ -43,6 +43,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,8 +64,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.droidlinux.app.assets.AssetCheckReport
 import org.droidlinux.app.assets.AssetIntegrityChecker
 import org.droidlinux.app.assets.MissingAssetsScreen
@@ -71,6 +77,7 @@ import org.droidlinux.app.runtime.DroidLinuxPrefs
 import org.droidlinux.app.runtime.GuestWorkers
 import org.droidlinux.app.runtime.LinuxNetworkLinkComponent
 import org.droidlinux.app.runtime.LinuxRuntime
+import org.droidlinux.app.runtime.SystemEnvironmentSync
 import org.droidlinux.app.runtime.ThemeMode
 import org.droidlinux.app.settings.SettingsActivity
 import org.droidlinux.app.setup.SetupActivity
@@ -96,6 +103,8 @@ class MainSessionActivity : ComponentActivity() {
     private var ctrlArmed by mutableStateOf(false)
     private var altArmed by mutableStateOf(false)
     private var assetReport by mutableStateOf<AssetCheckReport?>(null)
+    private var localeSyncBanner by mutableStateOf<String?>(null)
+    @Volatile private var localeSyncInFlight = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -141,6 +150,7 @@ class MainSessionActivity : ComponentActivity() {
                         showExtraKeys = showExtraKeys,
                         ctrlArmed = ctrlArmed,
                         altArmed = altArmed,
+                        localeSyncBanner = localeSyncBanner,
                         onSelectTab = { id ->
                             tabManager?.selectTab(id)
                             attachActiveSessionToView()
@@ -178,6 +188,7 @@ class MainSessionActivity : ComponentActivity() {
         terminalViewRef?.let { view ->
             applyFontSize(view, fontSizeSp)
         }
+        syncLocaleIfChanged()
     }
 
     override fun onDestroy() {
@@ -196,6 +207,8 @@ class MainSessionActivity : ComponentActivity() {
     private fun initializeSessionRuntime(root: java.io.File) {
         GuestWorkers.startServer(this)
         networkLink = LinuxNetworkLinkComponent(this, root).also { it.start() }
+        // Immediately ensure /etc/default/locale, /etc/default/keyboard, and /etc/timezone match Android.
+        SystemEnvironmentSync.applyOfflineFiles(root, SystemEnvironmentSync.resolveHostConfig(this))
         val mgr = TerminalTabManager(
             context = this,
             onTabsChanged = { runOnUiThread { tabsVersion++ } },
@@ -209,6 +222,34 @@ class MainSessionActivity : ComponentActivity() {
         )
         tabManager = mgr
         mgr.createTab()
+        syncLocaleIfChanged()
+    }
+
+    /**
+     * Automatically installs matching Ubuntu language packs and reconfigures keyboard/tzdata
+     * whenever the user changes DroidLinux's Android 13+ per-app language or device timezone.
+     */
+    private fun syncLocaleIfChanged() {
+        if (localeSyncInFlight || !LinuxRuntime.isInstalled(this)) return
+        val root = LinuxRuntime.rootDir(this)
+        val hostConfig = SystemEnvironmentSync.resolveHostConfig(this)
+        SystemEnvironmentSync.applyOfflineFiles(root, hostConfig)
+        if (!SystemEnvironmentSync.needsSync(this, hostConfig)) return
+
+        localeSyncInFlight = true
+        localeSyncBanner = "Syncing ${hostConfig.posixLocale} / ${hostConfig.xkbLayout} / ${hostConfig.timezoneId}…"
+        lifecycleScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    SystemEnvironmentSync.syncAndInstall(this@MainSessionActivity, root, hostConfig) { status ->
+                        runOnUiThread { localeSyncBanner = status }
+                    }
+                }
+                localeSyncBanner = res.warning
+            } finally {
+                localeSyncInFlight = false
+            }
+        }
     }
 
     private fun attachActiveSessionToView() {
@@ -297,6 +338,7 @@ class MainSessionActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MainSessionActivity.MultiTabTerminalScreen(
     @Suppress("UNUSED_PARAMETER") tabsVersion: Int,
@@ -306,6 +348,7 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
     showExtraKeys: Boolean,
     ctrlArmed: Boolean,
     altArmed: Boolean,
+    localeSyncBanner: String?,
     onSelectTab: (Int) -> Unit,
     onNewTab: () -> Unit,
     onCloseTab: (Int) -> Unit,
@@ -407,6 +450,30 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                     }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.Settings, contentDescription = "Settings", modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+
+            // 1b. Non-intrusive locale/language-pack sync banner when Android language changes.
+            if (!localeSyncBanner.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = localeSyncBanner,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                 }
             }

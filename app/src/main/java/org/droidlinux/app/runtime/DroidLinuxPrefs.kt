@@ -53,6 +53,10 @@ object DroidLinuxPrefs {
     private const val KEY_PRO_ESM_INFRA = "ubuntu_pro_esm_infra"
     private const val KEY_PRO_ESM_APPS = "ubuntu_pro_esm_apps"
     private const val KEY_PRO_EXPIRES = "ubuntu_pro_expires"
+    private const val KEY_SYNCED_LOCALE = "synced_locale_tag"
+    private const val KEY_SYNCED_LOCALE_PACK_TAG = "synced_locale_pack_tag"
+    private const val KEY_SYNCED_KEYBOARD = "synced_keyboard_spec"
+    private const val KEY_SYNCED_TIMEZONE = "synced_timezone_id"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -133,5 +137,36 @@ object DroidLinuxPrefs {
             esmAppsEnabled = p.getBoolean(KEY_PRO_ESM_APPS, false),
             expiresAt = p.getString(KEY_PRO_EXPIRES, "")?.ifEmpty { null },
         )
+    }
+
+    fun lastSyncedLocaleTag(context: Context): String? =
+        prefs(context).getString(KEY_SYNCED_LOCALE, null)?.ifBlank { null }
+
+    fun languagePackInstalledForTag(context: Context): String? =
+        prefs(context).getString(KEY_SYNCED_LOCALE_PACK_TAG, null)?.ifBlank { null }
+
+    fun lastSyncedKeyboardLayout(context: Context): String? =
+        prefs(context).getString(KEY_SYNCED_KEYBOARD, null)?.ifBlank { null }
+
+    fun lastSyncedTimezone(context: Context): String? =
+        prefs(context).getString(KEY_SYNCED_TIMEZONE, null)?.ifBlank { null }
+
+    fun saveSyncedEnvironment(
+        context: Context,
+        localeTag: String,
+        keyboardSpec: String,
+        timezoneId: String,
+        languagePackInstalled: Boolean,
+    ) {
+        prefs(context).edit()
+            .putString(KEY_SYNCED_LOCALE, localeTag)
+            .putString(KEY_SYNCED_KEYBOARD, keyboardSpec)
+            .putString(KEY_SYNCED_TIMEZONE, timezoneId)
+            .apply {
+                if (languagePackInstalled) {
+                    putString(KEY_SYNCED_LOCALE_PACK_TAG, localeTag)
+                }
+            }
+            .apply()
     }
 }
