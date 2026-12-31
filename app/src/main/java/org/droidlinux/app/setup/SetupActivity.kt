@@ -845,8 +845,8 @@ private fun ProvisioningStep(
             val proMessage = proStatus.errorMessage ?: buildString {
                 append("esm-infra: ").append(if (proStatus.esmInfraEnabled) "enabled" else "disabled")
                 append(" • esm-apps: ").append(if (proStatus.esmAppsEnabled) "enabled" else "disabled")
-                if (!proStatus.expiresAt.isNullOrBlank()) {
-                    append("\nValid until: ").append(proStatus.expiresAt)
+                proStatus.formattedExpiresAt?.let { expiry ->
+                    append("\nValid until: ").append(expiry)
                 }
             }
             ExpressiveStatusBanner(

@@ -424,8 +424,8 @@ private fun SettingsScreen(
                         append(if (proStatus.attached) "Attached" else "Not attached")
                         append(" • esm-infra: ").append(if (proStatus.esmInfraEnabled) "enabled" else "off")
                         append(" • esm-apps: ").append(if (proStatus.esmAppsEnabled) "enabled" else "off")
-                        if (!proStatus.expiresAt.isNullOrBlank()) {
-                            append("\nValid until: ").append(proStatus.expiresAt)
+                        proStatus.formattedExpiresAt?.let { expiry ->
+                            append("\nValid until: ").append(expiry)
                         }
                         if (!proStatus.errorMessage.isNullOrBlank()) {
                             append("\nNote: ").append(proStatus.errorMessage)

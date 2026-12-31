@@ -54,7 +54,31 @@ class UbuntuProManagerTest {
         assertTrue(status.esmAppsEnabled)
         assertTrue(status.isFullyEnabled)
         assertEquals("2036-04-30T00:00:00+00:00", status.expiresAt)
+        assertEquals("Apr 30, 2036", UbuntuProManager.formatExpiryForDisplay(status.expiresAt, java.util.Locale.US))
         assertEquals("personal@example.com", status.accountName)
+    }
+
+    @Test
+    fun omitsCanonicalPerpetual9999ExpirySentinel() {
+        val personalJson = """
+            {
+              "attached": true,
+              "expires": "9999-12-31T00:00:00+00:00",
+              "account": {"name": "personal@example.com"},
+              "services": [
+                {"name": "esm-apps", "status": "enabled"},
+                {"name": "esm-infra", "status": "enabled"}
+              ]
+            }
+        """.trimIndent()
+
+        val status = UbuntuProManager.parseStatusJson(personalJson)
+        assertTrue(status.isFullyEnabled)
+        assertNull(status.expiresAt)
+        assertNull(status.formattedExpiresAt)
+        // Cached pre-fix sentinel values must also format to null.
+        assertNull(UbuntuProStatus(attached = true, expiresAt = "9999-12-31T00:00:00+00:00").formattedExpiresAt)
+        assertNull(UbuntuProManager.formatExpiryForDisplay("n/a"))
     }
 
     @Test

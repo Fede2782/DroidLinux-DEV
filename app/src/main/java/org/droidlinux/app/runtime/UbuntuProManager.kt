@@ -8,6 +8,11 @@ import android.system.Os
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -24,6 +29,13 @@ data class UbuntuProStatus(
     /** True when attached and BOTH userspace ESM channels are active. */
     val isFullyEnabled: Boolean
         get() = attached && esmInfraEnabled && esmAppsEnabled
+
+    /**
+     * Human-readable expiry date, or `null` when Canonical returns the perpetual
+     * sentinel (`9999-12-31...`, used for Ubuntu Pro Personal) or no expiry applies.
+     */
+    val formattedExpiresAt: String?
+        get() = UbuntuProManager.formatExpiryForDisplay(expiresAt)
 }
 
 /**
@@ -65,6 +77,33 @@ object UbuntuProManager {
     }
 
     /**
+     * Formats an Ubuntu Pro `expires` timestamp for display, returning `null` for
+     * Canonical's non-expiring sentinel (`9999-12-31...`, used on free Personal
+     * subscriptions) or empty/`n/a` values so the UI omits the line cleanly.
+     */
+    fun formatExpiryForDisplay(rawExpires: String?, locale: Locale = Locale.getDefault()): String? {
+        val trimmed = rawExpires?.trim().orEmpty()
+        if (trimmed.isEmpty() ||
+            trimmed.equals("n/a", ignoreCase = true) ||
+            trimmed.equals("none", ignoreCase = true) ||
+            trimmed.equals("null", ignoreCase = true)
+        ) {
+            return null
+        }
+
+        val date: LocalDate? = runCatching { OffsetDateTime.parse(trimmed).toLocalDate() }.getOrNull()
+            ?: runCatching { LocalDate.parse(trimmed.take(10)) }.getOrNull()
+        if (date != null) {
+            if (date.year >= 9999) return null
+            return runCatching {
+                date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+            }.getOrElse { date.toString() }
+        }
+        if (trimmed.startsWith("9999-")) return null
+        return trimmed
+    }
+
+    /**
      * Parses `pro status --format json` output into [UbuntuProStatus].
      */
     fun parseStatusJson(rawJson: String): UbuntuProStatus {
@@ -76,7 +115,8 @@ object UbuntuProManager {
             }
             val root = JSONObject(trimmed.substring(jsonStart))
             val attached = root.optBoolean("attached", false)
-            val expires = root.optString("expires", "").ifBlank { null }
+            val rawExpires = root.optString("expires", "").ifBlank { null }
+            val expires = rawExpires?.takeIf { formatExpiryForDisplay(it) != null }
             val accountName = root.optJSONObject("account")?.optString("name", "")?.ifBlank { null }
 
             var esmInfra = false
