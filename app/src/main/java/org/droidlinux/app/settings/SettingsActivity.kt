@@ -168,6 +168,7 @@ private fun SettingsScreen(
 
     var proStatus by remember { mutableStateOf(DroidLinuxPrefs.cachedUbuntuProStatus(context)) }
     var proBusy by remember { mutableStateOf(false) }
+    val proLogs = remember { mutableStateListOf<String>() }
 
     var localeConfig by remember { mutableStateOf(SystemEnvironmentSync.resolveHostConfig(context)) }
     var installedLangPackages by remember { mutableStateOf(DroidLinuxPrefs.installedLanguagePackages(context)) }
@@ -478,6 +479,14 @@ private fun SettingsScreen(
                             Text("Refresh")
                         }
                     }
+                    if (proBusy || proLogs.isNotEmpty()) {
+                        ExpandableProcessLogCard(
+                            lines = proLogs,
+                            title = "Ubuntu Pro Logs",
+                            initiallyExpanded = false,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
                 }
 
                 // =====================================================================
@@ -779,9 +788,16 @@ private fun SettingsScreen(
             onAttach = { token ->
                 showAttachProDialog = false
                 proBusy = true
+                proLogs.clear()
+                proLogs.add("==> Attaching Ubuntu Pro (esm-infra & esm-apps)…")
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
-                        UbuntuProManager.attach(context, token)
+                        UbuntuProManager.attach(context, token) { line ->
+                            scope.launch(Dispatchers.Main) {
+                                if (proLogs.size >= 500) proLogs.removeAt(0)
+                                proLogs.add(line)
+                            }
+                        }
                     }
                     proStatus = result
                     proBusy = false

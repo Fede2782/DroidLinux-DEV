@@ -116,6 +116,22 @@ object UbuntuProManager {
     }
 
     /**
+     * Prepares a tiny Python `sitecustomize.py` directory inside `<files>/tmp/.dl-pro-site`
+     * (accessible inside the guest at `/tmp/.dl-pro-site`) so any unanticipated Android
+     * SELinux `PermissionError` when `uaclient` probes read-only `/sys/` or `/proc/` files
+     * degrades cleanly to `FileNotFoundError` (which `ubuntu-pro-client` already handles).
+     */
+    internal fun ensureProPythonCompatEnv(context: Context): Map<String, String> {
+        val siteDir = File(LinuxRuntime.tmpDir(context), ".dl-pro-site").apply { mkdirs() }
+        val shimFile = File(siteDir, "sitecustomize.py")
+        if (!shimFile.isFile || runCatching { shimFile.readText() != PRO_SITECUSTOMIZE_PY }.getOrDefault(true)) {
+            shimFile.writeText(PRO_SITECUSTOMIZE_PY, Charsets.UTF_8)
+            shimFile.setReadable(true, false)
+        }
+        return mapOf("PYTHONPATH" to "/tmp/.dl-pro-site")
+    }
+
+    /**
      * Attaches Ubuntu Pro non-interactively, enabling ONLY `esm-infra` and `esm-apps`,
      * shreds the temporary YAML file immediately, and returns the verified [UbuntuProStatus].
      */
@@ -130,6 +146,11 @@ object UbuntuProManager {
         } catch (e: IllegalArgumentException) {
             return UbuntuProStatus(errorMessage = e.message)
         }
+
+        val root = LinuxRuntime.rootDir(context)
+        LinuxRuntime.ensureMachineId(root)
+        LinuxNetworkLinkComponent(context, root).publishNow()
+        val proEnv = ensureProPythonCompatEnv(context)
 
         // Write into the host directory bound to guest /tmp (LinuxRuntime.defaultBinds maps files/tmp -> /tmp).
         val tmpDir = LinuxRuntime.tmpDir(context)
@@ -148,6 +169,7 @@ object UbuntuProManager {
             val primary = RootSpawner.runElevated(
                 context = context,
                 guestArgv = listOf("pro", "attach", "--attach-config", guestTempPath),
+                extraEnv = proEnv,
                 timeoutSeconds = 180L,
                 onOutputLine = safeLog,
             )
@@ -159,6 +181,7 @@ object UbuntuProManager {
                 val attachOnly = RootSpawner.runElevated(
                     context = context,
                     guestArgv = listOf("pro", "attach", token, "--no-auto-enable"),
+                    extraEnv = proEnv,
                     timeoutSeconds = 180L,
                     onOutputLine = safeLog,
                 )
@@ -168,6 +191,7 @@ object UbuntuProManager {
                     RootSpawner.runElevated(
                         context = context,
                         guestArgv = listOf("pro", "enable", "esm-infra", "esm-apps", "--assume-yes"),
+                        extraEnv = proEnv,
                         timeoutSeconds = 180L,
                         onOutputLine = safeLog,
                     )
@@ -192,9 +216,12 @@ object UbuntuProManager {
      * Queries live Ubuntu Pro status via `pro status --format json` and updates the UI cache.
      */
     fun queryStatus(context: Context): UbuntuProStatus {
+        val root = LinuxRuntime.rootDir(context)
+        LinuxRuntime.ensureMachineId(root)
         val result = RootSpawner.runElevated(
             context = context,
             guestArgv = listOf("pro", "status", "--format", "json"),
+            extraEnv = ensureProPythonCompatEnv(context),
             timeoutSeconds = 60L,
         )
         if (result.exitCode != 0 && result.stdout.isBlank()) {
@@ -216,6 +243,7 @@ object UbuntuProManager {
         val result = RootSpawner.runElevated(
             context = context,
             guestArgv = listOf("pro", "detach", "--assume-yes"),
+            extraEnv = ensureProPythonCompatEnv(context),
             timeoutSeconds = 90L,
         )
         if (result.exitCode != 0) {
@@ -244,4 +272,38 @@ object UbuntuProManager {
     private val TOKEN_FIELD_REGEX = Regex("""(?im)^(\s*token\s*:\s*).*$""")
     private val PRO_ATTACH_ARG_REGEX = Regex("""pro\s+attach\s+(?!-)\S+""")
     private val SHADOW_HASH_REGEX = Regex("""\$(?:y|6|5|2[aby])\$[^\s:]+""")
+
+    internal val PRO_SITECUSTOMIZE_PY = """
+        # SPDX-License-Identifier: GPL-3.0-only
+        # Android SELinux compatibility guard for ubuntu-pro-client:
+        # Converts unexpected PermissionError on read-only /sys/ and /proc/ probes
+        # into FileNotFoundError, which uaclient handles gracefully.
+        import builtins
+        import errno
+        import io
+        import os
+
+        _orig_open = builtins.open
+        _orig_io_open = io.open
+
+        def _is_sys_or_proc(file):
+            try:
+                path = os.fspath(file)
+            except TypeError:
+                return False
+            if isinstance(path, bytes):
+                return path.startswith((b"/sys/", b"/proc/"))
+            return isinstance(path, str) and path.startswith(("/sys/", "/proc/"))
+
+        def _safe_open(file, mode="r", *args, **kwargs):
+            try:
+                return _orig_open(file, mode, *args, **kwargs)
+            except PermissionError as exc:
+                if _is_sys_or_proc(file) and ("r" in mode or mode == ""):
+                    raise FileNotFoundError(errno.ENOENT, "Inaccessible on Android", file) from exc
+                raise
+
+        builtins.open = _safe_open
+        io.open = _safe_open
+    """.trimIndent() + "\n"
 }

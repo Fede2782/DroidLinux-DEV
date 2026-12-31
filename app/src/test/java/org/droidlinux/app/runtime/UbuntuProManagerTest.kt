@@ -9,6 +9,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class UbuntuProManagerTest {
     @Test
@@ -63,5 +65,23 @@ class UbuntuProManagerTest {
         assertFalse(clean.contains("C99999SECRET"))
         assertFalse(clean.contains("abcdef123456"))
         assertNotNull(clean)
+    }
+
+    @Test
+    fun ensuresPersistent32HexMachineIdForUbuntuPro() {
+        val root = Files.createTempDirectory("dl-machine-id").toFile()
+        try {
+            LinuxRuntime.ensureMachineId(root)
+            val etcId = File(root, "etc/machine-id").readText().trim()
+            val dbusId = File(root, "var/lib/dbus/machine-id").readText().trim()
+            assertTrue(etcId.matches(Regex("^[0-9a-f]{32}$")))
+            assertEquals(etcId, dbusId)
+
+            // Idempotent: second call preserves existing machine-id.
+            LinuxRuntime.ensureMachineId(root)
+            assertEquals(etcId, File(root, "etc/machine-id").readText().trim())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }
