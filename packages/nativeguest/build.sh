@@ -38,30 +38,76 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 mkdir -p "$OUT_DIR"
 
 # 1. Fetch pinned upstream DroidDeck nativeguest sources (commit verified in DROIDDECK-REFERENCES.md).
+#    Include tools/linuxfs/preload so relative headers (guest_dns.h, named_semaphores.h) resolve.
 log_info "Cloning pinned DroidDeck (${DROIDDECK_COMMIT}) for tools/nativeguest..."
 git clone --filter=blob:none --no-checkout "$DROIDDECK_REPO" "${WORK_DIR}/droiddeck"
 git -C "${WORK_DIR}/droiddeck" sparse-checkout init --cone
-git -C "${WORK_DIR}/droiddeck" sparse-checkout set tools/nativeguest tools/proot
+git -C "${WORK_DIR}/droiddeck" sparse-checkout set tools/nativeguest tools/proot tools/linuxfs/preload
 git -C "${WORK_DIR}/droiddeck" checkout "$DROIDDECK_COMMIT"
 
 # 2. Apply DroidLinux's generalized identity.c (real user + /etc/group supplementary groups)
-#    and fix GCC 15 -Werror=unterminated-string-initialization in upstream gosys/gosys.c
-#    where 8-byte char magic arrays were initialized with 8-char string literals.
+#    and Ubuntu 26.04 (GCC 15 + glibc 2.43) compatibility patches:
+#      a) gosys/gosys.c: fix GCC 15 -Werror=unterminated-string-initialization on char[8] magic.
+#      b) build.sh: pass -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 so fortify inline wrappers
+#         (e.g., bits/fcntl-linux-fortify.h openat2) never clash with LD_PRELOAD interposers.
+#      c) hook/files.c & hook/privileged.c: match glibc 2.43 <fcntl.h> openat2() prototype
+#         (`const struct open_how *`) while remaining compatible with older glibc (< 2.43).
 cp -f "${HERE}/identity_generalized.c" "${WORK_DIR}/droiddeck/tools/nativeguest/hook/identity.c"
 
-python3 - "${WORK_DIR}/droiddeck/tools/nativeguest/gosys/gosys.c" <<'PY'
+python3 - "${WORK_DIR}/droiddeck/tools/nativeguest" <<'PY'
 import pathlib, sys
-gosys_path = pathlib.Path(sys.argv[1])
-text = gosys_path.read_text(encoding="utf-8")
-replacements = [
+
+ng = pathlib.Path(sys.argv[1])
+
+def patch_exact(rel_path: str, replacements: list[tuple[str, str]]) -> None:
+    target = ng / rel_path
+    text = target.read_text(encoding="utf-8")
+    for old, new in replacements:
+        if old not in text:
+            raise SystemExit(f"Expected pattern not found in {target}: {old!r}")
+        text = text.replace(old, new, 1)
+    target.write_text(text, encoding="utf-8")
+
+patch_exact("gosys/gosys.c", [
     ('.magic = "CXGOSYS1"', ".magic = { 'C','X','G','O','S','Y','S','1' }"),
     ('.magic = "CXGOEND1"', ".magic = { 'C','X','G','O','E','N','D','1' }"),
-]
-for old, new in replacements:
-    if old not in text:
-        raise SystemExit(f"Expected magic initializer not found in {gosys_path}: {old}")
-    text = text.replace(old, new, 1)
-gosys_path.write_text(text, encoding="utf-8")
+])
+
+patch_exact("build.sh", [
+    ('"$cc" -std=gnu11 -shared -fPIC -O2',
+     '"$cc" -std=gnu11 -shared -fPIC -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0'),
+])
+
+patch_exact("hook/files.c", [
+    (
+        "struct ddnatv_open_how {\n    uint64_t flags;\n    uint64_t mode;\n    uint64_t resolve;\n};",
+        "struct ddnatv_open_how {\n    uint64_t flags;\n    uint64_t mode;\n    uint64_t resolve;\n};\n"
+        "#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 43))\n"
+        "#define DDNATV_OPEN_HOW_ARG const struct open_how *\n"
+        "#else\n"
+        "#define DDNATV_OPEN_HOW_ARG struct ddnatv_open_how *\n"
+        "#endif",
+    ),
+    (
+        "static int openat2_or_reopen_memfd(int fd, const char *pathname, const struct ddnatv_open_how *how) {",
+        "static int openat2_or_reopen_memfd(int fd, const char *pathname, DDNATV_OPEN_HOW_ARG how) {",
+    ),
+    (
+        "int openat2(int dirfd, const char *pathname, struct ddnatv_open_how *how, size_t usize) {\n"
+        "    static int (*orig_openat2)(int, const char *, struct ddnatv_open_how *, size_t) = NULL;\n"
+        "    if (!orig_openat2) orig_openat2 = (int (*)(int, const char *, struct ddnatv_open_how *, size_t))dlsym(RTLD_NEXT, \"openat2\");",
+        "int openat2(int dirfd, const char *pathname, DDNATV_OPEN_HOW_ARG how, size_t usize) {\n"
+        "    static int (*orig_openat2)(int, const char *, DDNATV_OPEN_HOW_ARG, size_t) = NULL;\n"
+        "    if (!orig_openat2) orig_openat2 = (int (*)(int, const char *, DDNATV_OPEN_HOW_ARG, size_t))dlsym(RTLD_NEXT, \"openat2\");",
+    ),
+])
+
+patch_exact("hook/privileged.c", [
+    (
+        "long ret = (long)openat2((int)arg1, (const char *)arg2, (struct ddnatv_open_how *)arg3, (size_t)arg4);",
+        "long ret = (long)openat2((int)arg1, (const char *)arg2, (DDNATV_OPEN_HOW_ARG)arg3, (size_t)arg4);",
+    ),
+])
 PY
 
 # 3. Compile libddnatv-hook.so (arm64 glibc, 16 KiB ELF alignment).
@@ -75,10 +121,10 @@ else
     run_container --rm --platform linux/arm64 \
         -e HOST_UID="$(id -u)" \
         -e HOST_GID="$(id -g)" \
-        -v "${WORK_DIR}/droiddeck/tools/nativeguest:/ng${VOL_SUFFIX}" \
+        -v "${WORK_DIR}/droiddeck/tools:/tools${VOL_SUFFIX}" \
         -v "${OUT_DIR}:/out${VOL_SUFFIX}" \
         "${UBUNTU_CONTAINER_IMAGE}" \
-        bash -c 'apt-get update && apt-get install -y gcc libc6-dev binutils && bash /ng/build.sh /out/libddnatv-hook.so gcc && chown -R "${HOST_UID}:${HOST_GID}" /out 2>/dev/null || true'
+        bash -c 'apt-get update && apt-get install -y gcc libc6-dev binutils && bash /tools/nativeguest/build.sh /out/libddnatv-hook.so gcc && chown -R "${HOST_UID}:${HOST_GID}" /out 2>/dev/null || true'
 fi
 
 verify_elf_16k "${OUT_DIR}/libddnatv-hook.so"
