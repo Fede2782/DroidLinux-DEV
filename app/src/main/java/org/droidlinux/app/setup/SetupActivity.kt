@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -202,6 +203,7 @@ private fun SetupWizardHost(
     // Step 4: Ubuntu Pro (optional)
     val proTokenState = rememberTextFieldState()
     var showProToken by remember { mutableStateOf(false) }
+    var showSkipUbuntuProDialog by remember { mutableStateOf(false) }
 
     // Step 5: Provisioning progress & expandable live logs
     var provisioningStarted by remember { mutableStateOf(false) }
@@ -464,7 +466,13 @@ private fun SetupWizardHost(
                         ) {
                             Button(
                                 enabled = canAdvance,
-                                onClick = { step = 4 },
+                                onClick = {
+                                    if (hasProToken) {
+                                        step = 4
+                                    } else {
+                                        showSkipUbuntuProDialog = true
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
@@ -473,28 +481,6 @@ private fun SetupWizardHost(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-
-                            if (hasProToken) {
-                                OutlinedButton(
-                                    onClick = {
-                                        proTokenState.clearText()
-                                        step = 4
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Skip Ubuntu Pro & Install", maxLines = 1)
-                                }
-                            } else {
-                                FilledTonalButton(
-                                    onClick = {
-                                        proTokenState.clearText()
-                                        step = 4
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Skip for now", maxLines = 1)
-                                }
                             }
 
                             TextButton(
@@ -537,6 +523,35 @@ private fun SetupWizardHost(
                 }
             }
         }
+    }
+
+    if (showSkipUbuntuProDialog) {
+        AlertDialog(
+            onDismissRequest = { showSkipUbuntuProDialog = false },
+            icon = { Icon(Icons.Rounded.VerifiedUser, contentDescription = null) },
+            title = { Text("Continue without Ubuntu Pro?") },
+            text = {
+                Text(
+                    "You can enable Ubuntu Pro (esm-infra & esm-apps) any time later in Settings.",
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showSkipUbuntuProDialog = false }) {
+                    Text("Go Back")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSkipUbuntuProDialog = false
+                        proTokenState.clearText()
+                        step = 4
+                    },
+                ) {
+                    Text("Proceed with Install")
+                }
+            },
+        )
     }
 }
 

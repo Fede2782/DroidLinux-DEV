@@ -226,16 +226,23 @@ object NativeGuest {
         val hostname = DroidLinuxPrefs.hostname(context)
         val hostBinary = resolveGuestExecutable(root, guestProgram)
         val localeCfg = SystemEnvironmentSync.resolveHostConfig(context)
-        // Use C.UTF-8 for elevated system maintenance commands (apt/dpkg/pro) so they never
-        // emit Perl locale warnings before locale-gen finishes generating a new user locale.
-        // For interactive user shells, verify the unpacked locale directory exists under
-        // $LOCPATH (<root>/usr/lib/locale) before exporting LANG/LC_ALL.
-        val effectiveLang = if (asRoot) {
-            "C.UTF-8"
-        } else {
-            resolveAvailableNativeLocale(root, localeCfg.posixLocale)
+        // Internal background maintenance (asRoot without caller LANG) uses C.UTF-8 so
+        // apt/dpkg/locale-gen never emit Perl locale warnings before the target locale
+        // is generated. Interactive user shells and interactive `sudo` leave LC_ALL unset
+        // and export LANG + LANGUAGE from the unpacked locale so every LC_* category and
+        // GNU gettext catalog uses the chosen language cleanly.
+        val isInteractiveSudo = asRoot && !extraEnv["LANG"].isNullOrBlank()
+        val desiredLang = when {
+            isInteractiveSudo -> extraEnv["LANG"]!!
+            asRoot -> "C.UTF-8"
+            else -> localeCfg.posixLocale
         }
-        val effectiveLanguage = if (asRoot) "C" else localeCfg.languageEnv
+        val effectiveLang = resolveAvailableNativeLocale(root, desiredLang)
+        val effectiveLanguage = when {
+            isInteractiveSudo -> extraEnv["LANGUAGE"]?.takeIf { it.isNotBlank() } ?: localeCfg.languageEnv
+            asRoot -> "C"
+            else -> localeCfg.languageEnv
+        }
         val sessionId = GuestWorkers.currentSessionId()
 
         val env = linkedMapOf(
@@ -263,7 +270,6 @@ object NativeGuest {
             "TERM" to "xterm-256color",
             "LANG" to effectiveLang,
             "LANGUAGE" to effectiveLanguage,
-            "LC_ALL" to effectiveLang,
             "TZ" to localeCfg.timezoneId,
             "XKB_DEFAULT_LAYOUT" to localeCfg.xkbLayout,
             "XKB_DEFAULT_VARIANT" to localeCfg.xkbVariant,
@@ -275,6 +281,17 @@ object NativeGuest {
         }
 
         env.putAll(extraEnv)
+        // Re-apply resolved locale after extraEnv so interactive `sudo` never inherits an
+        // unavailable LANG or stale LC_ALL=C.UTF-8 that disables GNU gettext translations.
+        env["LANG"] = effectiveLang
+        env["LANGUAGE"] = effectiveLanguage
+        if (asRoot && !isInteractiveSudo) {
+            env["LC_ALL"] = "C.UTF-8"
+        } else if (env["LC_ALL"].isNullOrBlank() || env["LC_ALL"] == "C.UTF-8") {
+            env.remove("LC_ALL")
+        } else {
+            env["LC_ALL"] = resolveAvailableNativeLocale(root, env["LC_ALL"]!!)
+        }
         return env.filterValues { it.isNotEmpty() }
     }
 
@@ -309,8 +326,17 @@ object NativeGuest {
         }
         cmd.addAll(guestArgv)
 
-        val effectiveLang = if (asRoot) "C.UTF-8" else localeCfg.posixLocale
-        val effectiveLanguage = if (asRoot) "C" else localeCfg.languageEnv
+        val isInteractiveSudo = asRoot && !extraEnv["LANG"].isNullOrBlank()
+        val effectiveLang = when {
+            isInteractiveSudo -> extraEnv["LANG"]!!
+            asRoot -> "C.UTF-8"
+            else -> localeCfg.posixLocale
+        }
+        val effectiveLanguage = when {
+            isInteractiveSudo -> extraEnv["LANGUAGE"]?.takeIf { it.isNotBlank() } ?: localeCfg.languageEnv
+            asRoot -> "C"
+            else -> localeCfg.languageEnv
+        }
         val env = linkedMapOf(
             "PROOT_LOADER" to LinuxRuntime.prootLoader(context).path,
             "PROOT_TMP_DIR" to LinuxRuntime.tmpDir(context).path,
@@ -322,13 +348,19 @@ object NativeGuest {
             "TERM" to "xterm-256color",
             "LANG" to effectiveLang,
             "LANGUAGE" to effectiveLanguage,
-            "LC_ALL" to effectiveLang,
             "TZ" to localeCfg.timezoneId,
             "XKB_DEFAULT_LAYOUT" to localeCfg.xkbLayout,
             "XKB_DEFAULT_VARIANT" to localeCfg.xkbVariant,
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         )
         env.putAll(extraEnv)
+        env["LANG"] = effectiveLang
+        env["LANGUAGE"] = effectiveLanguage
+        if (asRoot && !isInteractiveSudo) {
+            env["LC_ALL"] = "C.UTF-8"
+        } else if (env["LC_ALL"].isNullOrBlank() || env["LC_ALL"] == "C.UTF-8") {
+            env.remove("LC_ALL")
+        }
         return cmd to env.filterValues { it.isNotEmpty() }
     }
 

@@ -322,12 +322,15 @@ object SystemEnvironmentSync {
             Charsets.UTF_8,
         )
 
-        // 6. Ensure dpkg does not strip .mo translations on Ubuntu base images.
+        // 6. Ensure dpkg does not strip .mo translations or manpages on Ubuntu base images.
         val dpkgExcludes = File(etcDir, "dpkg/dpkg.cfg.d/excludes")
         if (dpkgExcludes.isFile) {
             val original = dpkgExcludes.readLines(Charsets.UTF_8)
             val filtered = original.filterNot { line ->
-                line.trim() == "# Drop all translations" || line.trim().startsWith("path-exclude=/usr/share/locale/")
+                val trimmed = line.trim()
+                trimmed == "# Drop all translations" ||
+                    trimmed.startsWith("path-exclude=/usr/share/locale/") ||
+                    trimmed.startsWith("path-exclude=/usr/share/man/")
             }
             if (filtered.size != original.size) {
                 dpkgExcludes.writeText(filtered.joinToString("\n", postfix = "\n"), Charsets.UTF_8)
@@ -500,14 +503,20 @@ object SystemEnvironmentSync {
             onLogLine("==> Linked $linkedMo translation catalogs into /usr/share/locale")
         }
 
-        // Generate unpacked POSIX UTF-8 locale directories (--no-archive) so Native Userland's
-        // LOCPATH and PRoot both load the locale cleanly, and reconfigure tzdata.
+        // Generate unpacked POSIX UTF-8 locale directories (--no-archive) directly via
+        // localedef + locale-gen so BOTH Native Userland (LOCPATH) and PRoot load every
+        // LC_* category cleanly, and reconfigure tzdata.
         onStatus("Generating locale ${config.posixLocale} and configuring tzdata (${config.timezoneId})…")
         onLogLine("==> Generating unpacked UTF-8 locales (--no-archive) and reconfiguring tzdata (${config.timezoneId})")
+        val localeBase = config.posixLocale.substringBefore('.')
         val configureScript = buildString {
             append("export DEBIAN_FRONTEND=noninteractive; ")
             append("rm -f /usr/lib/locale/locale-archive; ")
-            append("locale-gen --no-archive ").append(config.posixLocale).append(" en_US.UTF-8 && ")
+            append("(localedef --no-archive -i ").append(localeBase)
+            append(" -f UTF-8 ").append(config.posixLocale)
+            append(" || locale-gen --no-archive ").append(config.posixLocale).append(") && ")
+            append("(localedef --no-archive -i en_US -f UTF-8 en_US.UTF-8 || true) && ")
+            append("locale-gen --no-archive && ")
             append("update-locale LANG=").append(config.posixLocale)
             append(" LANGUAGE=").append(config.languageEnv).append(" && ")
             append("ln -snf /usr/share/zoneinfo/").append(config.timezoneId).append(" /etc/localtime && ")

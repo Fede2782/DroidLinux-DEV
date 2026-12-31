@@ -6,3 +6,9 @@
 Package: linux-image-* linux-headers-* linux-modules-* linux-generic* grub* initramfs-tools* plymouth* apport* whoopsie* snapd* systemd-sysv
 Pin: release *
 Pin-Priority: -1
+
+# Prefer GNU coreutils (coreutils-from-gnu) over Rust uutils so ls/cp/mv/rm/date use
+# Ubuntu's complete GNU gettext language-pack translations across every language.
+Package: coreutils-from-uutils
+Pin: release *
+Pin-Priority: -10

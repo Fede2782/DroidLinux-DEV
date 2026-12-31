@@ -83,17 +83,18 @@ class SystemEnvironmentSyncTest {
     }
 
     @Test
-    fun removesDpkgLocaleTranslationExcludesOnOfflineSync() {
+    fun removesDpkgLocaleAndManExcludesOnOfflineSync() {
         val root = Files.createTempDirectory("dl-dpkg-excl").toFile()
         try {
             val excludes = File(root, "etc/dpkg/dpkg.cfg.d/excludes").apply { parentFile?.mkdirs() }
             excludes.writeText(
-                "# Drop all translations\npath-exclude=/usr/share/locale/*/LC_MESSAGES/*.mo\npath-exclude=/usr/share/man/*\n",
+                "# Drop all translations\npath-exclude=/usr/share/locale/*/LC_MESSAGES/*.mo\npath-exclude=/usr/share/man/*\npath-exclude=/usr/share/doc/*\n",
             )
             SystemEnvironmentSync.applyOfflineFiles(root, SystemEnvironmentSync.mapToLinuxConfig("fr-FR"))
             val updated = excludes.readText()
             assertFalse(updated.contains("path-exclude=/usr/share/locale/"))
-            assertTrue(updated.contains("path-exclude=/usr/share/man/*"))
+            assertFalse(updated.contains("path-exclude=/usr/share/man/"))
+            assertTrue(updated.contains("path-exclude=/usr/share/doc/*"))
         } finally {
             root.deleteRecursively()
         }
