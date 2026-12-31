@@ -119,6 +119,73 @@ verify_elf_16k() {
     python3 "${REPO_ROOT}/scripts/check_elf_16k.py" "$target"
 }
 
+# Fully-qualified Ubuntu 26.04 container image (avoids Podman short-name prompts on Fedora/RHEL/Arch).
+UBUNTU_CONTAINER_IMAGE="${UBUNTU_CONTAINER_IMAGE:-docker.io/library/ubuntu:26.04}"
+
+# Detect the host container engine to use for cross-arch arm64 package builds.
+# Respects CONTAINER_ENGINE (auto|podman|docker). In auto mode, selects a working
+# podman or docker CLI automatically so hosts with either engine build out of the box.
+detect_container_engine() {
+    local requested="${CONTAINER_ENGINE:-auto}"
+
+    case "$requested" in
+        podman|docker)
+            if ! command -v "$requested" >/dev/null 2>&1; then
+                log_err "Requested container engine '${requested}' was not found in PATH."
+                return 1
+            fi
+            printf '%s' "$requested"
+            return 0
+            ;;
+        auto|"")
+            if command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1; then
+                printf 'podman'
+                return 0
+            fi
+            if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+                printf 'docker'
+                return 0
+            fi
+            # Fallback to whichever binary is installed even if daemon/info needs sudo or init.
+            if command -v podman >/dev/null 2>&1; then
+                printf 'podman'
+                return 0
+            fi
+            if command -v docker >/dev/null 2>&1; then
+                printf 'docker'
+                return 0
+            fi
+            log_err "Neither 'podman' nor 'docker' was found in PATH. Install Podman or Docker (or run natively on arm64 Linux)."
+            return 1
+            ;;
+        *)
+            log_err "Invalid CONTAINER_ENGINE='${requested}' (expected: auto, podman, or docker)."
+            return 1
+            ;;
+    esac
+}
+
+# Return optional bind-mount suffix (e.g., ':z' on SELinux-enforcing hosts for Podman/Docker).
+container_volume_suffix() {
+    if [[ -n "${CONTAINER_VOL_OPTS:-}" ]]; then
+        printf ':%s' "${CONTAINER_VOL_OPTS#:}"
+        return 0
+    fi
+    if [[ -r /sys/fs/selinux/enforce ]] && [[ "$(cat /sys/fs/selinux/enforce 2>/dev/null || echo 0)" == "1" ]]; then
+        printf ':z'
+        return 0
+    fi
+    printf ''
+}
+
+# Run a container command using the active host engine (Podman or Docker).
+run_container() {
+    local engine
+    engine="$(detect_container_engine)"
+    log_info "Container engine: ${engine}"
+    "$engine" run "$@"
+}
+
 # Download a URL with retries into an output file and verify its SHA-256.
 fetch_verified() {
     local url="$1"

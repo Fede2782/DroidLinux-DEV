@@ -52,13 +52,16 @@ if command -v "$CC_AARCH64" >/dev/null 2>&1; then
     log_info "Compiling libddnatv-hook.so with ${CC_AARCH64}..."
     bash "${WORK_DIR}/droiddeck/tools/nativeguest/build.sh" "${OUT_DIR}/libddnatv-hook.so" "$CC_AARCH64"
 else
-    require_cmd docker
-    log_info "${CC_AARCH64} not installed locally; compiling libddnatv-hook.so inside ubuntu:26.04 arm64 Docker..."
-    docker run --rm --platform linux/arm64 \
-        -v "${WORK_DIR}/droiddeck/tools/nativeguest:/ng" \
-        -v "${OUT_DIR}:/out" \
-        ubuntu:26.04 \
-        bash -c "apt-get update && apt-get install -y gcc libc6-dev binutils && bash /ng/build.sh /out/libddnatv-hook.so gcc"
+    ENGINE="$(detect_container_engine)"
+    VOL_SUFFIX="$(container_volume_suffix)"
+    log_info "${CC_AARCH64} not installed locally; compiling libddnatv-hook.so inside linux/arm64 ${ENGINE} container..."
+    run_container --rm --platform linux/arm64 \
+        -e HOST_UID="$(id -u)" \
+        -e HOST_GID="$(id -g)" \
+        -v "${WORK_DIR}/droiddeck/tools/nativeguest:/ng${VOL_SUFFIX}" \
+        -v "${OUT_DIR}:/out${VOL_SUFFIX}" \
+        "${UBUNTU_CONTAINER_IMAGE}" \
+        bash -c 'apt-get update && apt-get install -y gcc libc6-dev binutils && bash /ng/build.sh /out/libddnatv-hook.so gcc && chown -R "${HOST_UID}:${HOST_GID}" /out 2>/dev/null || true'
 fi
 
 verify_elf_16k "${OUT_DIR}/libddnatv-hook.so"

@@ -8,8 +8,8 @@
 #   - packages/dist/rootfs/ubuntu-26.04-base-arm64.packages.txt
 #   - packages/dist/rootfs/manifest.json
 #
-# Runs natively on arm64 Linux hosts or inside an arm64 Docker container on x86_64
-# hosts with qemu-user-static / tonistiigi/binfmt enabled.
+# Runs natively on arm64 Linux hosts or inside a linux/arm64 container (Podman
+# or Docker) on x86_64 hosts with qemu-user-static / binfmt_misc enabled.
 
 set -euo pipefail
 
@@ -39,17 +39,20 @@ if try_restore_step_cache "rootfs" "$STEP_HASH" "$OUT_DIR"; then
     exit 0
 fi
 
-# 2. If running on non-arm64 host, re-exec cleanly inside an arm64 Docker container.
-if [[ "$(uname -m)" != "aarch64" && "${DROIDLINUX_IN_DOCKER:-0}" != "1" ]]; then
-    require_cmd docker
-    log_info "Host architecture is $(uname -m); launching linux/arm64 Docker builder for Ubuntu 26.04 rootfs..."
+# 2. If running on non-arm64 host, re-exec cleanly inside a linux/arm64 container (Podman or Docker).
+if [[ "$(uname -m)" != "aarch64" && "${DROIDLINUX_IN_CONTAINER:-0}" != "1" ]]; then
+    ENGINE="$(detect_container_engine)"
+    VOL_SUFFIX="$(container_volume_suffix)"
+    log_info "Host architecture is $(uname -m); launching linux/arm64 ${ENGINE} builder for Ubuntu 26.04 rootfs..."
     mkdir -p "$OUT_DIR"
-    docker run --rm --privileged --platform linux/arm64 \
-        -e DROIDLINUX_IN_DOCKER=1 \
+    run_container --rm --privileged --platform linux/arm64 \
+        -e DROIDLINUX_IN_CONTAINER=1 \
         -e APP_VERSION_CODE="${APP_VERSION_CODE}" \
-        -v "${REPO_ROOT}:/src" \
+        -e HOST_UID="$(id -u)" \
+        -e HOST_GID="$(id -g)" \
+        -v "${REPO_ROOT}:/src${VOL_SUFFIX}" \
         -w /src \
-        ubuntu:26.04 \
+        "${UBUNTU_CONTAINER_IMAGE}" \
         bash -c "apt-get update && apt-get install -y curl gpgv ubuntu-keyring tar zstd python3 && bash /src/packages/rootfs/build.sh /src/packages/dist/rootfs"
     save_step_cache "rootfs" "$STEP_HASH" "$OUT_DIR"
     exit 0
@@ -145,6 +148,11 @@ with open(out_path, "w", encoding="utf-8") as handle:
     json.dump(manifest, handle, indent=2)
     handle.write("\n")
 PY
+
+# When running inside a rootful container (e.g., Docker), ensure host-owned outputs.
+if [[ "${DROIDLINUX_IN_CONTAINER:-0}" == "1" && -n "${HOST_UID:-}" && -n "${HOST_GID:-}" && "$(id -u)" == "0" ]]; then
+    chown -R "${HOST_UID}:${HOST_GID}" "$OUT_DIR" 2>/dev/null || true
+fi
 
 save_step_cache "rootfs" "$STEP_HASH" "$OUT_DIR"
 log_info "Built ${OUT_DIR}/${ARCHIVE_NAME} (${ARCHIVE_SIZE} bytes, sha256=${ARCHIVE_SHA})"

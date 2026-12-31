@@ -41,15 +41,18 @@ DroidLinux/
 ## Building from Source
 
 ### Host Prerequisites
-- Linux host (`arm64` native recommended, or `x86_64` with Docker + QEMU `arm64` binfmt)
-- JDK 17+, Android SDK (`platforms;android-37.0`, Build-Tools 37, CMake `3.22.1`, NDK `27.3.13750724`)
-- For `packages/`: Docker, `aarch64-linux-gnu-gcc`, `curl`, `gpgv`, `zstd`, `python3`
+- Linux host (`arm64` native recommended, or `x86_64` with **Podman** or **Docker** + QEMU `arm64` binfmt, e.g., `qemu-user-static` or `podman run --privileged --rm docker.io/tonistiigi/binfmt --install arm64`)
+- JDK 17+, Android SDK (`platforms;android-37.2`, Build-Tools 37, CMake `3.22.1`, NDK `27.3.13750724`)
+- For `packages/`: **Podman** or **Docker**, `aarch64-linux-gnu-gcc` (optional when using a container engine), `curl`, `gpgv`, `zstd`, `python3`
 
 ### Commands
 
 ```bash
-# 1. Build Milestone 1 Linux/native packages and stage them into app/src/main/{assets,jniLibs}:
+# 1. Build Milestone 1 Linux/native packages (auto-detects Podman or Docker) and stage for Gradle:
 packages/build-packages.sh --milestone 1 --stage-for-gradle
+# Or explicitly force Podman or Docker:
+packages/build-packages.sh --milestone 1 --container-engine podman --stage-for-gradle
+packages/build-packages.sh --milestone 1 --container-engine docker --stage-for-gradle
 
 # 2. Build a full Milestone 1 Release APK (enforcing staged assets):
 ./gradlew :app:assembleRelease -PrequireAllPackages=true

@@ -21,19 +21,23 @@ MILESTONE=""
 ONLY_LIST=""
 STAGE_FOR_GRADLE=0
 APP_VERSION_CODE="${APP_VERSION_CODE:-100}"
+CONTAINER_ENGINE="${CONTAINER_ENGINE:-auto}"
 
 usage() {
     cat <<'EOF'
 Usage: packages/build-packages.sh [OPTIONS]
 
 Options:
-  --milestone <N>      Build packages belonging to milestone N (currently: 1)
-  --only <a,b,...>     Build specific comma-separated package names
-  --all                Build all packages implemented in this repository
-  --stage-for-gradle   Copy built outputs into app/src/main/{assets,jniLibs}
-  -h, --help           Show this help text
+  --milestone <N>                 Build packages belonging to milestone N (currently: 1)
+  --only <a,b,...>                Build specific comma-separated package names
+  --all                           Build all packages implemented in this repository
+  --stage-for-gradle              Copy built outputs into app/src/main/{assets,jniLibs}
+  --container-engine <engine>     Container engine for cross-arch builds: auto, podman, docker (default: auto)
+  -h, --help                      Show this help text
 
 Environment variables:
+  CONTAINER_ENGINE         Container engine override: auto, podman, or docker (default: auto)
+  UBUNTU_CONTAINER_IMAGE   Ubuntu 26.04 arm64 image (default: docker.io/library/ubuntu:26.04)
   APP_VERSION_CODE         Android versionCode embedded into package manifests (default: 100)
   DROIDLINUX_BUILD_CACHE   Cache directory (default: ~/.cache/droidlinux-build)
   ANDROID_NDK_HOME         Android NDK root (used when building optional PRoot fallback)
@@ -57,6 +61,10 @@ while [[ $# -gt 0 ]]; do
         --stage-for-gradle)
             STAGE_FOR_GRADLE=1
             shift
+            ;;
+        --container-engine)
+            CONTAINER_ENGINE="${2:?--container-engine requires auto, podman, or docker}"
+            shift 2
             ;;
         -h|--help)
             usage
@@ -82,6 +90,7 @@ else
 fi
 
 export APP_VERSION_CODE
+export CONTAINER_ENGINE
 
 for pkg in "${PACKAGES[@]}"; do
     builder="${SCRIPT_DIR}/${pkg}/build.sh"
