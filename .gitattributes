@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Fede2782
+
+* text=auto eol=lf
+*.bat text eol=crlf -whitespace
+*.jar binary

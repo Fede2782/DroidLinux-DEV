@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Copyright (C) 2026 Fede2782 -->
+<!--
+    Google Adaptive Icon foreground layer (108dp x 108dp canvas).
+    Every critical path lies strictly inside the centered 66dp safe circle
+    (center 54,54; radius 33dp -> max corner distance here is ~29.3dp) so no
+    OEM launcher mask (Circle, Squircle, Rounded Square, Teardrop, Pebble) clips it.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Rounded terminal window body: x=[30..78], y=[33..75], corner radius=8 -->
+    <path
+        android:fillColor="@color/ic_launcher_fg_primary"
+        android:pathData="M38,33 L70,33 C74.42,33 78,36.58 78,41 L78,67 C78,71.42 74.42,75 70,75 L38,75 C33.58,75 30,71.42 30,67 L30,41 C30,36.58 33.58,33 38,33 Z" />
+
+    <!-- Top window title bar strip -->
+    <path
+        android:fillColor="@color/ic_launcher_fg_accent"
+        android:pathData="M38,33 L70,33 C74.42,33 78,36.58 78,41 L78,44 L30,44 L30,41 C30,36.58 33.58,33 38,33 Z" />
+
+    <!-- Three minimalist window control dots -->
+    <path
+        android:fillColor="@color/ic_launcher_fg_glyph"
+        android:pathData="M37,38.5 A1.6,1.6 0 1,0 37,41.7 A1.6,1.6 0 1,0 37,38.5 Z" />
+    <path
+        android:fillColor="@color/ic_launcher_fg_glyph"
+        android:pathData="M42.5,38.5 A1.6,1.6 0 1,0 42.5,41.7 A1.6,1.6 0 1,0 42.5,38.5 Z" />
+    <path
+        android:fillColor="@color/ic_launcher_fg_glyph"
+        android:pathData="M48,38.5 A1.6,1.6 0 1,0 48,41.7 A1.6,1.6 0 1,0 48,38.5 Z" />
+
+    <!-- Crisp shell prompt chevron '>' -->
+    <path
+        android:pathData="M39,52 L48.5,59 L39,66"
+        android:strokeWidth="4.2"
+        android:strokeColor="@color/ic_launcher_fg_glyph"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Crisp shell cursor underscore '_' -->
+    <path
+        android:pathData="M53.5,66 L67.5,66"
+        android:strokeWidth="4.2"
+        android:strokeColor="@color/ic_launcher_fg_glyph"
+        android:strokeLineCap="round" />
+</vector>

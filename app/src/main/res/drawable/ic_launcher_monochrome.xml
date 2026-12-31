@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Copyright (C) 2026 Fede2782 -->
+<!--
+    Monochrome adaptive icon layer for Android 13-17 "Themed app icons".
+    All strokes/fills remain strictly inside the centered 66dp safe circle.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outlined rounded terminal frame -->
+    <path
+        android:pathData="M38,34 L70,34 C73.87,34 77,37.13 77,41 L77,67 C77,70.87 73.87,74 70,74 L38,74 C34.13,74 31,70.87 31,67 L31,41 C31,37.13 34.13,34 38,34 Z"
+        android:strokeWidth="4.2"
+        android:strokeColor="#FF000000"
+        android:strokeLineJoin="round" />
+
+    <!-- Titlebar divider -->
+    <path
+        android:pathData="M31.5,44 L76.5,44"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FF000000" />
+
+    <!-- Prompt chevron '>' -->
+    <path
+        android:pathData="M39.5,52.5 L48.5,59 L39.5,65.5"
+        android:strokeWidth="4.0"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Cursor underscore '_' -->
+    <path
+        android:pathData="M53.5,65.5 L67.5,65.5"
+        android:strokeWidth="4.0"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round" />
+</vector>

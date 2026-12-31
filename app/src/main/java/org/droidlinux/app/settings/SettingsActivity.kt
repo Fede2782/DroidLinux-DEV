@@ -1,0 +1,708 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Fede2782
+
+package org.droidlinux.app.settings
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.droidlinux.app.BuildConfig
+import org.droidlinux.app.assets.AssetIntegrityChecker
+import org.droidlinux.app.runtime.DiagnosticLogExporter
+import org.droidlinux.app.runtime.DroidLinuxPrefs
+import org.droidlinux.app.runtime.ExecutionEngine
+import org.droidlinux.app.runtime.LinuxRuntime
+import org.droidlinux.app.runtime.NativeGuest
+import org.droidlinux.app.runtime.ThemeMode
+import org.droidlinux.app.runtime.UbuntuProManager
+import org.droidlinux.app.runtime.UserProvisioner
+import org.droidlinux.app.ui.DroidLinuxTheme
+import org.droidlinux.app.ui.ExpressiveSectionHeader
+import org.droidlinux.app.ui.ExpressiveSegmentedGroup
+import org.droidlinux.app.ui.ExpressiveSettingItem
+import org.droidlinux.app.ui.ExpressiveStatusBanner
+import org.droidlinux.app.ui.ExpressiveSwitchItem
+import org.droidlinux.app.ui.rememberSafeDevicePadding
+import kotlin.math.roundToInt
+
+/**
+ * Material 3 Design Expressive Settings screen for Milestone 1.
+ *
+ * Reachable via:
+ *  - Launcher long-press static shortcut (`res/xml/shortcuts.xml`)
+ *  - Android App Info -> "Configure in app" (`android.intent.action.APPLICATION_PREFERENCES`)
+ *  - Setup Wizard toolbar & Multi-Tab Terminal toolbar
+ *
+ * Shows ONLY sections implemented in Milestone 1:
+ *  - User & Security (user info, sudo password toggle, change password, Native vs PRoot engine)
+ *  - Ubuntu Pro (`esm-infra` & `esm-apps` live status, attach, detach)
+ *  - Terminal & Appearance (font size, extra-keys toggle, Light/Dark/System theme)
+ *  - Diagnostics & About (asset status, redacted log export, DroidDeck attribution & GPL-3.0 licenses)
+ */
+class SettingsActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            var themeMode by remember { mutableStateOf(DroidLinuxPrefs.themeMode(this)) }
+            DroidLinuxTheme(themeMode = themeMode) {
+                SettingsScreen(
+                    themeMode = themeMode,
+                    onThemeModeChange = { next ->
+                        themeMode = next
+                        DroidLinuxPrefs.setThemeMode(this, next)
+                    },
+                    onBack = { finish() },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SettingsScreen(
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val safePadding = rememberSafeDevicePadding()
+    val rootDir = remember { LinuxRuntime.rootDir(context) }
+
+    var assetReport by remember { mutableStateOf(AssetIntegrityChecker.check(context, rootDir)) }
+    val rootfsReady = remember(assetReport) { LinuxRuntime.isInstalled(context) }
+    val prootAvailable = remember(assetReport) { NativeGuest.isProotAvailable(context) }
+
+    val fullName = remember { DroidLinuxPrefs.fullName(context) }
+    val username = remember { DroidLinuxPrefs.username(context) }
+    var sudoRequirePassword by remember { mutableStateOf(DroidLinuxPrefs.sudoRequirePassword(context)) }
+    var engine by remember { mutableStateOf(DroidLinuxPrefs.executionEngine(context)) }
+    var fontSizeSp by remember { mutableIntStateOf(DroidLinuxPrefs.terminalFontSizeSp(context)) }
+    var showExtraKeys by remember { mutableStateOf(DroidLinuxPrefs.showExtraKeys(context)) }
+
+    var proStatus by remember { mutableStateOf(DroidLinuxPrefs.cachedUbuntuProStatus(context)) }
+    var proBusy by remember { mutableStateOf(false) }
+
+    var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var showAttachProDialog by remember { mutableStateOf(false) }
+    var showDetachProDialog by remember { mutableStateOf(false) }
+    var legalDialogTitle by remember { mutableStateOf<String?>(null) }
+    var legalDialogBody by remember { mutableStateOf("") }
+    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(safePadding),
+        ) {
+            // Top bar strictly below safe insets (never overlaps cutouts or rounded corners).
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text(
+                    text = "DroidLinux Settings",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (feedbackMessage != null) {
+                    ExpressiveStatusBanner(
+                        title = "Status",
+                        message = feedbackMessage!!,
+                        icon = Icons.Rounded.CheckCircle,
+                    )
+                }
+
+                // =====================================================================
+                // 1. User & Security
+                // =====================================================================
+                ExpressiveSectionHeader("User & Security")
+                ExpressiveSegmentedGroup {
+                    ExpressiveSettingItem(
+                        title = "$fullName ($username)",
+                        subtitle = "Home: /home/$username\nGroups: ${UserProvisioner.REQUIRED_GROUPS.joinToString(", ")}",
+                        leadingIcon = Icons.Rounded.Person,
+                        showDivider = true,
+                    )
+                    ExpressiveSwitchItem(
+                        title = "Require password for sudo",
+                        subtitle = if (sudoRequirePassword) {
+                            "Password prompt enabled (/etc/droidlinux/sudo-policy)"
+                        } else {
+                            "Passwordless sudo enabled (NOPASSWD)"
+                        },
+                        leadingIcon = Icons.Rounded.Security,
+                        checked = sudoRequirePassword,
+                        enabled = rootfsReady,
+                        showDivider = true,
+                        onCheckedChange = { requirePw ->
+                            sudoRequirePassword = requirePw
+                            DroidLinuxPrefs.setSudoRequirePassword(context, requirePw)
+                            if (rootfsReady) {
+                                UserProvisioner.updateSudoPolicy(rootDir, username, requirePw)
+                                feedbackMessage = if (requirePw) {
+                                    "sudo now requires your password."
+                                } else {
+                                    "sudo password requirement disabled."
+                                }
+                            }
+                        },
+                    )
+                    ExpressiveSettingItem(
+                        title = "Change Linux Password",
+                        subtitle = if (rootfsReady) "Update /etc/shadow password hash for '$username'" else "Complete Setup first",
+                        leadingIcon = Icons.Rounded.Key,
+                        enabled = rootfsReady,
+                        onClick = { showChangePasswordDialog = true },
+                        showDivider = true,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Memory,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "Execution Engine",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = if (prootAvailable) {
+                                        "Native Userland is fastest; PRoot is available as fallback."
+                                    } else {
+                                        "Native Userland active (PRoot fallback binaries not bundled)."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            SegmentedButton(
+                                selected = engine == ExecutionEngine.NATIVE,
+                                onClick = {
+                                    engine = ExecutionEngine.NATIVE
+                                    DroidLinuxPrefs.setExecutionEngine(context, ExecutionEngine.NATIVE)
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                label = { Text("Native Userland") },
+                            )
+                            SegmentedButton(
+                                selected = engine == ExecutionEngine.PROOT,
+                                enabled = prootAvailable,
+                                onClick = {
+                                    engine = ExecutionEngine.PROOT
+                                    DroidLinuxPrefs.setExecutionEngine(context, ExecutionEngine.PROOT)
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                label = { Text("PRoot Fallback") },
+                            )
+                        }
+                    }
+                }
+
+                // =====================================================================
+                // 2. Ubuntu Pro (esm-infra & esm-apps exclusively)
+                // =====================================================================
+                ExpressiveSectionHeader("Ubuntu Pro (10-Year LTS Security Updates)")
+                ExpressiveSegmentedGroup {
+                    if (proBusy) {
+                        LinearWavyProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                        )
+                    }
+                    val statusSummary = buildString {
+                        append(if (proStatus.attached) "Attached" else "Not attached")
+                        append(" • esm-infra: ").append(if (proStatus.esmInfraEnabled) "enabled" else "off")
+                        append(" • esm-apps: ").append(if (proStatus.esmAppsEnabled) "enabled" else "off")
+                        if (!proStatus.expiresAt.isNullOrBlank()) {
+                            append("\nValid until: ").append(proStatus.expiresAt)
+                        }
+                        if (!proStatus.errorMessage.isNullOrBlank()) {
+                            append("\nNote: ").append(proStatus.errorMessage)
+                        }
+                    }
+                    ExpressiveSettingItem(
+                        title = "ESM Channels (esm-infra & esm-apps only)",
+                        subtitle = statusSummary,
+                        leadingIcon = Icons.Rounded.VerifiedUser,
+                        showDivider = true,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!proStatus.attached) {
+                            Button(
+                                enabled = rootfsReady && !proBusy,
+                                onClick = { showAttachProDialog = true },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Attach Token")
+                            }
+                        } else {
+                            OutlinedButton(
+                                enabled = rootfsReady && !proBusy,
+                                onClick = { showDetachProDialog = true },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Detach")
+                            }
+                        }
+
+                        FilledTonalButton(
+                            enabled = rootfsReady && !proBusy,
+                            onClick = {
+                                proBusy = true
+                                scope.launch {
+                                    val refreshed = withContext(Dispatchers.IO) {
+                                        UbuntuProManager.queryStatus(context)
+                                    }
+                                    proStatus = refreshed
+                                    proBusy = false
+                                }
+                            },
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Refresh")
+                        }
+                    }
+                }
+
+                // =====================================================================
+                // 3. Terminal & Appearance
+                // =====================================================================
+                ExpressiveSectionHeader("Terminal & Appearance")
+                ExpressiveSegmentedGroup {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text("Terminal Font Size", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            }
+                            Text("${fontSizeSp}sp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Slider(
+                            value = fontSizeSp.toFloat(),
+                            onValueChange = { next ->
+                                val rounded = next.roundToInt().coerceIn(10, 24)
+                                fontSizeSp = rounded
+                                DroidLinuxPrefs.setTerminalFontSizeSp(context, rounded)
+                            },
+                            valueRange = 10f..24f,
+                            steps = 13,
+                        )
+                    }
+                    ExpressiveSwitchItem(
+                        title = "Show Extra-Keys Bar",
+                        subtitle = "Esc, Tab, Ctrl, Alt, arrows, Home/End/PgUp/PgDn above the keyboard",
+                        leadingIcon = Icons.Rounded.Keyboard,
+                        checked = showExtraKeys,
+                        showDivider = true,
+                        onCheckedChange = { next ->
+                            showExtraKeys = next
+                            DroidLinuxPrefs.setShowExtraKeys(context, next)
+                        },
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Theme Mode", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            val modes = listOf(
+                                ThemeMode.SYSTEM to "System",
+                                ThemeMode.LIGHT to "Light",
+                                ThemeMode.DARK to "Dark",
+                            )
+                            modes.forEachIndexed { idx, (mode, label) ->
+                                SegmentedButton(
+                                    selected = themeMode == mode,
+                                    onClick = { onThemeModeChange(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // =====================================================================
+                // 4. Diagnostics & About
+                // =====================================================================
+                ExpressiveSectionHeader("Diagnostics & About")
+                ExpressiveSegmentedGroup {
+                    assetReport.items.forEachIndexed { idx, item ->
+                        ExpressiveSettingItem(
+                            title = item.displayName,
+                            subtitle = item.detail,
+                            leadingIcon = if (item.present) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                            showDivider = true,
+                        )
+                    }
+                    ExpressiveSettingItem(
+                        title = "Re-check Package Assets",
+                        subtitle = "Verify rootfs manifest and native libraries",
+                        leadingIcon = Icons.Rounded.Refresh,
+                        showDivider = true,
+                        onClick = {
+                            assetReport = AssetIntegrityChecker.check(context, rootDir)
+                            feedbackMessage = if (assetReport.isReadyToRun) {
+                                "All required Milestone 1 assets verified."
+                            } else {
+                                "Missing ${assetReport.missingRequired.size} required package asset(s)."
+                            }
+                        },
+                    )
+                    ExpressiveSettingItem(
+                        title = "Export Diagnostic Log",
+                        subtitle = "Shares hardware, asset status, and redacted logcat",
+                        leadingIcon = Icons.Rounded.BugReport,
+                        showDivider = true,
+                        onClick = {
+                            val share = DiagnosticLogExporter.createShareIntent(context)
+                            context.startActivity(Intent.createChooser(share, "Share DroidLinux Diagnostics"))
+                        },
+                    )
+                    ExpressiveSettingItem(
+                        title = "Upstream Credits & NOTICE",
+                        subtitle = "Heavily inspired by DroidDeck, cortex, and Termux (GPL-3.0)",
+                        leadingIcon = Icons.Rounded.Description,
+                        showDivider = true,
+                        onClick = {
+                            legalDialogTitle = "NOTICE & Upstream Credits"
+                            legalDialogBody = readAssetOrFallback(context, "NOTICE")
+                        },
+                    )
+                    ExpressiveSettingItem(
+                        title = "GNU GPL-3.0 License",
+                        subtitle = "DroidLinux ${BuildConfig.VERSION_NAME} • Copyright (C) 2026 Fede2782",
+                        leadingIcon = Icons.Rounded.Description,
+                        onClick = {
+                            legalDialogTitle = "GNU General Public License v3.0"
+                            legalDialogBody = readAssetOrFallback(context, "LICENSES/GPL-3.0.txt")
+                        },
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+
+    if (showChangePasswordDialog) {
+        ChangePasswordDialog(
+            username = username,
+            onDismiss = { showChangePasswordDialog = false },
+            onSave = { newPassword ->
+                UserProvisioner.changePassword(rootDir, username, newPassword.toCharArray())
+                showChangePasswordDialog = false
+                feedbackMessage = "Password updated in /etc/shadow for '$username'."
+            },
+        )
+    }
+
+    if (showAttachProDialog) {
+        AttachUbuntuProDialog(
+            onDismiss = { showAttachProDialog = false },
+            onOpenDashboard = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UbuntuProManager.PRO_DASHBOARD_URL)))
+                }
+            },
+            onAttach = { token ->
+                showAttachProDialog = false
+                proBusy = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        UbuntuProManager.attach(context, token)
+                    }
+                    proStatus = result
+                    proBusy = false
+                    feedbackMessage = if (result.errorMessage == null && result.attached) {
+                        "Ubuntu Pro attached (esm-infra & esm-apps active)."
+                    } else {
+                        result.errorMessage ?: "Ubuntu Pro attach did not complete."
+                    }
+                }
+            },
+        )
+    }
+
+    if (showDetachProDialog) {
+        AlertDialog(
+            onDismissRequest = { showDetachProDialog = false },
+            title = { Text("Detach Ubuntu Pro?") },
+            text = { Text("This disables esm-infra and esm-apps security update repositories on this device.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDetachProDialog = false
+                        proBusy = true
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) { UbuntuProManager.detach(context) }
+                            proStatus = result
+                            proBusy = false
+                            feedbackMessage = result.errorMessage ?: "Ubuntu Pro detached."
+                        }
+                    },
+                ) { Text("Detach") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDetachProDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (legalDialogTitle != null) {
+        AlertDialog(
+            onDismissRequest = { legalDialogTitle = null },
+            title = { Text(legalDialogTitle!!) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = legalDialogBody,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { legalDialogTitle = null }) { Text("Close") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ChangePasswordDialog(
+    username: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var pw by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    val error = if (pw.isNotEmpty() || confirm.isNotEmpty()) {
+        UserProvisioner.validatePassword(pw, confirm)
+    } else {
+        null
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Change Password ($username)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val visual = if (visible) VisualTransformation.None else PasswordVisualTransformation()
+                OutlinedTextField(
+                    value = pw,
+                    onValueChange = { pw = it },
+                    label = { Text("New Password") },
+                    singleLine = true,
+                    visualTransformation = visual,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
+                        }
+                    },
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it },
+                    label = { Text("Confirm Password") },
+                    singleLine = true,
+                    isError = error != null,
+                    supportingText = { if (error != null) Text(error) },
+                    visualTransformation = visual,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = UserProvisioner.validatePassword(pw, confirm) == null,
+                onClick = { onSave(pw) },
+            ) { Text("Update") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun AttachUbuntuProDialog(
+    onDismiss: () -> Unit,
+    onOpenDashboard: () -> Unit,
+    onAttach: (String) -> Unit,
+) {
+    var token by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Attach Ubuntu Pro") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Enables exclusively esm-infra and esm-apps for 10 years of userspace security updates (livepatch is never enabled). The token is shredded immediately after attaching.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text("Ubuntu Pro Token") },
+                    singleLine = true,
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
+                        }
+                    },
+                )
+                TextButton(onClick = onOpenDashboard) {
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Get a free token at ubuntu.com/pro")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = token.trim().isNotEmpty(),
+                onClick = { onAttach(token.trim()) },
+            ) { Text("Attach") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+private fun readAssetOrFallback(context: android.content.Context, path: String): String =
+    runCatching { context.assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() } }
+        .getOrElse { "Unable to load $path" }

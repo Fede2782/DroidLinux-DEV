@@ -1,0 +1,280 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Fede2782
+# Adapted from DroidDeck (https://gitlab.com/droiddeck/DroidDeck),
+# Copyright (C) 2026 DroidDeck contributors.
+#
+# DroidLinux sudo wrapper:
+#   - Enforces /etc/droidlinux/sudo-policy (require_password=1|0)
+#   - Prompts with terminal echo disabled (or SUDO_ASKPASS) and verifies via
+#     /etc/shadow using droidlinux-authcheck (yescrypt + SHA-512)
+#   - Maintains a 5-minute per-user/TTY timestamp under /run/droidlinux-sudo/
+#     cleared by `sudo -k` / `sudo -K`
+#   - Elevates via DDNATV_BECOME=root (Native Userland) or droidlinux-root
+
+set -u
+
+ME="${0##*/}"
+POLICY_FILE="/etc/droidlinux/sudo-policy"
+STAMP_DIR="/run/droidlinux-sudo"
+STAMP_TTL_SECONDS=300
+
+usage() {
+    echo "usage: ${ME} [-AEHiknsSv] [-u user] [-g group] [-D directory] [--] command [arg ...]"
+    echo "       ${ME} -e file ..."
+}
+
+require_password_enabled() {
+    if [[ -r "$POLICY_FILE" ]]; then
+        if grep -Eq '^[[:space:]]*require_password[[:space:]]*=[[:space:]]*0([[:space:]]|$)' "$POLICY_FILE"; then
+            return 1
+        fi
+    fi
+    return 0
+}
+
+stamp_file_path() {
+    local user_name="${1}"
+    local tty_id
+    tty_id="$(tty 2>/dev/null | tr '/ ' '__' || echo 'notty')"
+    printf '%s/%s_%s.stamp' "$STAMP_DIR" "$user_name" "$tty_id"
+}
+
+stamp_is_fresh() {
+    local stamp="$1"
+    [[ -f "$stamp" ]] || return 1
+    local now mtime
+    now="$(date +%s)"
+    mtime="$(stat -c %Y "$stamp" 2>/dev/null || echo 0)"
+    (( now - mtime < STAMP_TTL_SECONDS ))
+}
+
+touch_stamp() {
+    local stamp="$1"
+    mkdir -p "$STAMP_DIR" 2>/dev/null || true
+    chmod 700 "$STAMP_DIR" 2>/dev/null || true
+    touch "$stamp" 2>/dev/null || true
+    chmod 600 "$stamp" 2>/dev/null || true
+}
+
+authenticate_user() {
+    local caller="$1"
+    local non_interactive="$2"
+    local use_stdin="$3"
+    local use_askpass="$4"
+    local custom_prompt="$5"
+
+    # Root already has elevated privileges.
+    if [[ "$(id -u)" == "0" ]]; then
+        return 0
+    fi
+    if ! require_password_enabled; then
+        return 0
+    fi
+
+    local stamp
+    stamp="$(stamp_file_path "$caller")"
+    if stamp_is_fresh "$stamp"; then
+        touch_stamp "$stamp"
+        return 0
+    fi
+
+    if [[ "$non_interactive" == "1" ]]; then
+        echo "${ME}: a password is required" >&2
+        return 1
+    fi
+
+    local prompt="${custom_prompt:-[sudo] password for ${caller}: }"
+    local attempt=0
+    while (( attempt < 3 )); do
+        local password=""
+        if [[ "$use_askpass" == "1" && -n "${SUDO_ASKPASS:-}" && -x "${SUDO_ASKPASS}" ]]; then
+            password="$("${SUDO_ASKPASS}" "$prompt")" || return 1
+        elif [[ "$use_stdin" == "1" ]]; then
+            IFS= read -r password || return 1
+        else
+            if [[ -r /dev/tty ]]; then
+                printf '%s' "$prompt" >/dev/tty
+                IFS= read -rs password </dev/tty || { printf '\n' >/dev/tty; return 1; }
+                printf '\n' >/dev/tty
+            else
+                echo "${ME}: a terminal is required to read the password (use -S or -A)" >&2
+                return 1
+            fi
+        fi
+
+        if printf '%s\n' "$password" | /usr/local/bin/droidlinux-authcheck "$caller"; then
+            unset password
+            touch_stamp "$stamp"
+            return 0
+        fi
+        unset password
+        attempt=$((attempt + 1))
+        if (( attempt < 3 )); then
+            echo "Sorry, try again." >&2
+        fi
+    done
+
+    echo "${ME}: 3 incorrect password attempts" >&2
+    return 1
+}
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games"
+
+CALLER_USER="${SUDO_USER:-$(id -un 2>/dev/null || echo "${DL_USER:-user}")}"
+LOGIN_SHELL=0
+RUN_SHELL=0
+EDIT_MODE=0
+BACKGROUND=0
+NON_INTERACTIVE=0
+READ_STDIN=0
+USE_ASKPASS=0
+VALIDATE_ONLY=0
+RESET_STAMP=0
+WORK_DIR=""
+PROMPT_STR=""
+
+[[ "$ME" == "sudoedit" ]] && EDIT_MODE=1
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --) shift; break ;;
+        -h|--help) usage; exit 0 ;;
+        -V|--version) echo "DroidLinux sudo wrapper 1.0"; exit 0 ;;
+        -l|--list)
+            echo "User ${CALLER_USER} may run the following commands on $(uname -n):"
+            if require_password_enabled; then
+                echo "    (ALL : ALL) ALL"
+            else
+                echo "    (ALL : ALL) NOPASSWD: ALL"
+            fi
+            exit 0
+            ;;
+        -v|--validate) VALIDATE_ONLY=1; shift ;;
+        -K|--remove-timestamp)
+            rm -f "$(stamp_file_path "$CALLER_USER")" 2>/dev/null || true
+            exit 0
+            ;;
+        -k|--reset-timestamp)
+            RESET_STAMP=1
+            rm -f "$(stamp_file_path "$CALLER_USER")" 2>/dev/null || true
+            shift
+            [[ $# -eq 0 ]] && exit 0
+            ;;
+        -i|--login) LOGIN_SHELL=1; shift ;;
+        -s|--shell) RUN_SHELL=1; shift ;;
+        -e|--edit) EDIT_MODE=1; shift ;;
+        -b|--background) BACKGROUND=1; shift ;;
+        -n|--non-interactive) NON_INTERACTIVE=1; shift ;;
+        -S|--stdin) READ_STDIN=1; shift ;;
+        -A|--askpass) USE_ASKPASS=1; shift ;;
+        -E|--preserve-env|--preserve-env=*|-H|--set-home|-P|--preserve-groups|-B|--bell|-N|--no-update) shift ;;
+        -p|--prompt)
+            [[ $# -ge 2 ]] || { usage >&2; exit 1; }
+            PROMPT_STR="$2"
+            shift 2
+            ;;
+        --prompt=*) PROMPT_STR="${1#*=}"; shift ;;
+        -D|--chdir)
+            [[ $# -ge 2 ]] || { usage >&2; exit 1; }
+            WORK_DIR="$2"
+            shift 2
+            ;;
+        --chdir=*) WORK_DIR="${1#*=}"; shift ;;
+        -u|--user|-g|--group|-C|--close-from|-r|--role|-t|--type|-T|--command-timeout|-R|--chroot)
+            [[ $# -ge 2 ]] || { usage >&2; exit 1; }
+            shift 2
+            ;;
+        --user=*|--group=*|--close-from=*|--role=*|--type=*|--command-timeout=*) shift ;;
+        -[A-Za-z][A-Za-z]*)
+            flags="${1#-}"
+            shift
+            split=()
+            while [[ -n "$flags" ]]; do
+                split+=("-${flags:0:1}")
+                case "${flags:0:1}" in
+                    u|g|D|p|C|r|t|T|R)
+                        [[ -n "${flags:1}" ]] && split+=("${flags:1}")
+                        flags=""
+                        ;;
+                    *) flags="${flags:1}" ;;
+                esac
+            done
+            set -- "${split[@]}" "$@"
+            ;;
+        -*)
+            echo "${ME}: invalid option -- '${1#-}'" >&2
+            usage >&2
+            exit 1
+            ;;
+        *) break ;;
+    esac
+done
+
+# Authenticate before performing any privileged action.
+if [[ "$RESET_STAMP" == "1" ]]; then
+    rm -f "$(stamp_file_path "$CALLER_USER")" 2>/dev/null || true
+fi
+authenticate_user "$CALLER_USER" "$NON_INTERACTIVE" "$READ_STDIN" "$USE_ASKPASS" "$PROMPT_STR" || exit 1
+
+if [[ "$VALIDATE_ONLY" == "1" && $# -eq 0 ]]; then
+    exit 0
+fi
+
+if [[ "$EDIT_MODE" == "1" ]]; then
+    [[ $# -gt 0 ]] || { usage >&2; exit 1; }
+    EDITOR_CMD="${SUDO_EDITOR:-${VISUAL:-${EDITOR:-nano}}}"
+    exec "$EDITOR_CMD" "$@"
+fi
+
+export SUDO_USER="${CALLER_USER}"
+export SUDO_UID="${SUDO_UID:-$(id -ru 2>/dev/null || echo 1000)}"
+export SUDO_GID="${SUDO_GID:-$(id -rg 2>/dev/null || echo 1000)}"
+export SUDO_COMMAND="$*"
+export USER="root"
+export LOGNAME="root"
+
+[[ -z "$WORK_DIR" ]] || cd "$WORK_DIR" || exit 1
+
+TARGET_SHELL="$(getent passwd "$CALLER_USER" 2>/dev/null | cut -d: -f7)"
+TARGET_SHELL="${TARGET_SHELL:-/bin/bash}"
+
+if [[ "$LOGIN_SHELL" == "1" ]]; then
+    cd /root 2>/dev/null || true
+    if [[ $# -gt 0 ]]; then
+        set -- "$TARGET_SHELL" -l -c "$*"
+    else
+        set -- "$TARGET_SHELL" -l
+    fi
+elif [[ "$RUN_SHELL" == "1" ]]; then
+    if [[ $# -gt 0 ]]; then
+        set -- "${SHELL:-$TARGET_SHELL}" -c "$*"
+    else
+        set -- "${SHELL:-$TARGET_SHELL}"
+    fi
+elif [[ $# -eq 0 ]]; then
+    usage >&2
+    exit 1
+elif ! command -v "$1" >/dev/null 2>&1; then
+    echo "${ME}: $1: command not found" >&2
+    exit 1
+fi
+
+# Native Userland elevation via DDNATV_BECOME=root, falling back to RootSpawner.
+if [[ "${DDNATV_USER:-}" == "app" ]]; then
+    export DDNATV_BECOME="root"
+fi
+
+if [[ "$(id -u)" == "0" || -n "${DDNATV_BECOME:-}" ]]; then
+    if [[ "$BACKGROUND" == "1" ]]; then
+        "$@" &
+        exit 0
+    fi
+    exec "$@"
+fi
+
+if [[ "$BACKGROUND" == "1" ]]; then
+    /usr/local/bin/droidlinux-root "$@" </dev/null &
+    exit 0
+fi
+exec /usr/local/bin/droidlinux-root "$@"

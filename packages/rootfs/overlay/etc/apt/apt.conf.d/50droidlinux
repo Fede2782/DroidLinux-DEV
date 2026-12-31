@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Fede2782
+# Unrooted Android APT policy: disable the _apt sandbox user (setuid/setgid blocked by seccomp)
+# and keep upgrades non-interactive and configuration-preserving.
+
+APT::Sandbox::User "root";
+Dpkg::Options {
+    "--force-confdef";
+    "--force-confold";
+};
+APT::Install-Recommends "false";
+APT::Install-Suggests "false";

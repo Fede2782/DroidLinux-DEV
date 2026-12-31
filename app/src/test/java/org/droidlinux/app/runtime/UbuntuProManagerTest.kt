@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Fede2782
+
+package org.droidlinux.app.runtime
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UbuntuProManagerTest {
+    @Test
+    fun generatesAttachConfigEnablingExclusivelyEsmInfraAndEsmApps() {
+        val yaml = UbuntuProManager.buildAttachConfigYaml("  C1234567890abcdef  ")
+        val expected = """
+            token: C1234567890abcdef
+            enable_services:
+              - esm-infra
+              - esm-apps
+        """.trimIndent() + "\n"
+        assertEquals(expected, yaml)
+        assertFalse(yaml.contains("livepatch"))
+        assertFalse(yaml.contains("fips"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsMalformedTokenWithWhitespace() {
+        UbuntuProManager.buildAttachConfigYaml("bad token with spaces")
+    }
+
+    @Test
+    fun parsesProStatusJsonAccurately() {
+        val sampleJson = """
+            {
+              "attached": true,
+              "expires": "2036-04-30T00:00:00+00:00",
+              "account": {"name": "personal@example.com"},
+              "services": [
+                {"name": "esm-apps", "status": "enabled"},
+                {"name": "esm-infra", "status": "enabled"},
+                {"name": "livepatch", "status": "n/a"}
+              ]
+            }
+        """.trimIndent()
+
+        val status = UbuntuProManager.parseStatusJson(sampleJson)
+        assertNull(status.errorMessage)
+        assertTrue(status.attached)
+        assertTrue(status.esmInfraEnabled)
+        assertTrue(status.esmAppsEnabled)
+        assertTrue(status.isFullyEnabled)
+        assertEquals("2036-04-30T00:00:00+00:00", status.expiresAt)
+        assertEquals("personal@example.com", status.accountName)
+    }
+
+    @Test
+    fun redactsTokensAndShadowHashesFromLogs() {
+        val dirty = "token: C12345SECRET\npro attach C99999SECRET --no-auto-enable\nalex:\$6\$salt\$abcdef123456:19000"
+        val clean = UbuntuProManager.redactSecrets(dirty)
+        assertFalse(clean.contains("C12345SECRET"))
+        assertFalse(clean.contains("C99999SECRET"))
+        assertFalse(clean.contains("abcdef123456"))
+        assertNotNull(clean)
+    }
+}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Copyright (C) 2026 Fede2782 -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings_long"
+        android:shortcutDisabledMessage="@string/shortcut_settings_disabled">
+        <intent
+            android:action="org.droidlinux.app.action.SETTINGS"
+            android:targetPackage="org.droidlinux.app"
+            android:targetClass="org.droidlinux.app.settings.SettingsActivity" />
+    </shortcut>
+</shortcuts>

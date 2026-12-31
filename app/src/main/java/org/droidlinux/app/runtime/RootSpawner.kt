@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Fede2782
+// Adapted from DroidDeck (https://gitlab.com/droiddeck/DroidDeck),
+// Copyright (C) 2026 DroidDeck contributors.
+
+package org.droidlinux.app.runtime
+
+import android.content.Context
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.system.Os
+import android.util.Log
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileDescriptor
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Result of an in-app elevated guest command run via [RootSpawner.runElevated]. */
+data class ElevatedCommandResult(
+    val exitCode: Int,
+    val stdout: String,
+    val stderr: String,
+)
+
+/**
+ * UID-verified abstract Unix socket server (`<applicationId>.root`) that launches
+ * elevated (fake UID 0) Linux commands for guest `sudo`/`droidlinux-root` and
+ * in-app maintenance tasks such as Ubuntu Pro `pro attach` / `pro status`.
+ */
+object RootSpawner {
+    private const val TAG = "RootSpawner"
+    private val seq = AtomicInteger()
+
+    @Volatile
+    private var serverSocket: LocalServerSocket? = null
+
+    fun socketName(context: Context): String = "${context.packageName}.root"
+
+    @Synchronized
+    fun start(context: Context) {
+        if (serverSocket != null) return
+        val app = context.applicationContext
+        val name = socketName(app)
+        val socket = try {
+            LocalServerSocket(name)
+        } catch (e: IOException) {
+            Log.e(TAG, "Cannot bind RootSpawner socket $name", e)
+            return
+        }
+        serverSocket = socket
+        Thread({
+            while (serverSocket === socket) {
+                val client = try {
+                    socket.accept()
+                } catch (_: IOException) {
+                    break
+                }
+                val id = seq.incrementAndGet()
+                Thread({ handleClient(app, client, id) }, "dl-root-$id").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }, "dl-root-server").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /**
+     * Synchronously executes a guest command with fake root privileges and captures stdout/stderr.
+     * Must be called from a background thread.
+     */
+    fun runElevated(
+        context: Context,
+        guestArgv: List<String>,
+        cwd: String = "/",
+        extraEnv: Map<String, String> = emptyMap(),
+        timeoutSeconds: Long = 120L,
+    ): ElevatedCommandResult {
+        val root = LinuxRuntime.rootDir(context)
+        if (!LinuxRuntime.isInstalled(context)) {
+            return ElevatedCommandResult(127, "", "Ubuntu 26.04 rootfs is not extracted yet.")
+        }
+
+        NativeGuest.prepare(root)
+        val builder = buildElevatedProcess(context, root, guestArgv, cwd, extraEnv)
+        val proc = builder.start()
+
+        val stdoutBuf = ByteArrayOutputStream()
+        val stderrBuf = ByteArrayOutputStream()
+        val tOut = pumpAsync(proc.inputStream, stdoutBuf, "dl-elev-out")
+        val tErr = pumpAsync(proc.errorStream, stderrBuf, "dl-elev-err")
+
+        val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+        }
+        tOut.join(2000)
+        tErr.join(2000)
+
+        val exitCode = if (finished) proc.exitValue() else 124
+        return ElevatedCommandResult(
+            exitCode = exitCode,
+            stdout = stdoutBuf.toString(Charsets.UTF_8.name()),
+            stderr = stderrBuf.toString(Charsets.UTF_8.name()),
+        )
+    }
+
+    private fun buildElevatedProcess(
+        context: Context,
+        root: File,
+        guestArgv: List<String>,
+        cwd: String,
+        extraEnv: Map<String, String>,
+    ): ProcessBuilder {
+        val useNative = NativeGuest.shouldUseNative(context, root)
+        val hostCwd = File(root, cwd.removePrefix("/")).takeIf { it.isDirectory } ?: root
+
+        if (useNative) {
+            val wrapped = listOf("/usr/bin/env") + guestArgv
+            val cmd = NativeGuest.buildNativeCommand(root, wrapped.first(), wrapped.drop(1))
+            val env = NativeGuest.buildNativeEnvironment(
+                context = context,
+                root = root,
+                guestProgram = wrapped.first(),
+                asRoot = true,
+                extraEnv = extraEnv,
+            )
+            return ProcessBuilder(cmd).directory(hostCwd).also { pb ->
+                pb.environment().apply {
+                    clear()
+                    putAll(env)
+                }
+            }
+        }
+
+        val (cmd, env) = NativeGuest.buildProotLaunch(
+            context = context,
+            root = root,
+            guestArgv = guestArgv,
+            cwd = cwd,
+            asRoot = true,
+            extraEnv = extraEnv,
+        )
+        return ProcessBuilder(cmd).directory(root).also { pb ->
+            pb.environment().apply {
+                clear()
+                putAll(env)
+            }
+        }
+    }
+
+    private fun handleClient(app: Context, client: LocalSocket, id: Int) {
+        val receivedFds = ArrayList<FileDescriptor>()
+        client.use { sock ->
+            val out = DataOutputStream(sock.outputStream)
+            try {
+                // Strictly verify peer UID so no other Android app can invoke RootSpawner.
+                if (sock.peerCredentials.uid != Process.myUid()) {
+                    Log.w(TAG, "Refused RootSpawner connection from foreign UID ${sock.peerCredentials.uid}")
+                    return
+                }
+                val input = DataInputStream(sock.inputStream)
+                val kind = input.readUnsignedByte()
+                sock.ancillaryFileDescriptors?.let { receivedFds.addAll(it) }
+                val bodyLen = input.readInt()
+                if (bodyLen <= 0 || bodyLen > 1024 * 1024) return
+                val body = ByteArray(bodyLen).also { input.readFully(it) }
+                sock.ancillaryFileDescriptors?.let { receivedFds.addAll(it) }
+                if (kind != 'R'.code) return
+
+                val request = JSONObject(String(body, Charsets.UTF_8))
+                executeSocketRequest(app, request, receivedFds, input, out, id)
+            } catch (e: Exception) {
+                Log.e(TAG, "RootSpawner request $id failed", e)
+                runCatching {
+                    writeFrame(out, 'E', (e.message ?: e.toString()).toByteArray(Charsets.UTF_8))
+                    writeFrame(out, 'X', "1".toByteArray(Charsets.UTF_8))
+                }
+            } finally {
+                receivedFds.forEach { fd -> runCatching { Os.close(fd) } }
+            }
+        }
+    }
+
+    private fun executeSocketRequest(
+        context: Context,
+        request: JSONObject,
+        fds: List<FileDescriptor>,
+        input: DataInputStream,
+        out: DataOutputStream,
+        id: Int,
+    ) {
+        val argvArr = request.getJSONArray("argv")
+        val argv = List(argvArr.length()) { argvArr.getString(it) }
+        if (argv.isEmpty()) throw IOException("Empty command in RootSpawner request")
+
+        val cwd = request.optString("cwd", "/").ifEmpty { "/" }
+        val extraEnv = linkedMapOf<String, String>()
+        request.optJSONObject("env")?.let { envObj ->
+            envObj.keys().forEach { key -> extraEnv[key] = envObj.getString(key) }
+        }
+
+        val root = LinuxRuntime.rootDir(context)
+        NativeGuest.prepare(root)
+        val builder = buildElevatedProcess(context, root, argv, cwd, extraEnv)
+
+        val dupIn = fds.getOrNull(0)?.let { runCatching { ParcelFileDescriptor.dup(it) }.getOrNull() }
+        val dupOut = fds.getOrNull(1)?.let { runCatching { ParcelFileDescriptor.dup(it) }.getOrNull() }
+        val dupErr = fds.getOrNull(2)?.let { runCatching { ParcelFileDescriptor.dup(it) }.getOrNull() }
+
+        try {
+            val process = builder.start()
+            val pumps = mutableListOf<Thread>()
+            if (dupIn != null) {
+                pumps += pumpAsync(FileInputStream(dupIn.fileDescriptor), process.outputStream, "dl-r$id-in", closeDest = true)
+            } else {
+                runCatching { process.outputStream.close() }
+            }
+            pumps += pumpAsync(
+                process.inputStream,
+                dupOut?.let { FileOutputStream(it.fileDescriptor) } ?: OutputStream.nullOutputStream(),
+                "dl-r$id-out",
+            )
+            pumps += pumpAsync(
+                process.errorStream,
+                dupErr?.let { FileOutputStream(it.fileDescriptor) } ?: OutputStream.nullOutputStream(),
+                "dl-r$id-err",
+            )
+
+            // Watch client control frames for forwarded signals or disconnect.
+            Thread({
+                try {
+                    while (true) {
+                        val kind = input.readUnsignedByte()
+                        val len = input.readInt()
+                        if (len < 0 || len > 4096) break
+                        val payload = ByteArray(len).also { input.readFully(it) }
+                        if (kind == 'S'.code) {
+                            String(payload, Charsets.UTF_8).trim().toIntOrNull()?.let { sig ->
+                                runCatching { process.destroy() }
+                                Log.d(TAG, "Forwarded signal $sig to root task $id")
+                            }
+                        }
+                    }
+                } catch (_: IOException) {
+                    if (process.isAlive) process.destroy()
+                }
+            }, "dl-r$id-watch").apply {
+                isDaemon = true
+                start()
+            }
+
+            val exitCode = process.waitFor()
+            pumps.forEach { it.join(1500) }
+            synchronized(out) {
+                writeFrame(out, 'X', exitCode.toString().toByteArray(Charsets.UTF_8))
+            }
+        } finally {
+            runCatching { dupIn?.close() }
+            runCatching { dupOut?.close() }
+            runCatching { dupErr?.close() }
+        }
+    }
+
+    private fun pumpAsync(
+        from: InputStream,
+        to: OutputStream,
+        threadName: String,
+        closeDest: Boolean = false,
+    ): Thread = Thread({
+        val buf = ByteArray(16 * 1024)
+        try {
+            while (true) {
+                val n = from.read(buf)
+                if (n < 0) break
+                to.write(buf, 0, n)
+                to.flush()
+            }
+        } catch (_: IOException) {
+        } finally {
+            if (closeDest) runCatching { to.close() }
+        }
+    }, threadName).apply {
+        isDaemon = true
+        start()
+    }
+
+    private fun writeFrame(out: DataOutputStream, kind: Char, payload: ByteArray) {
+        out.writeByte(kind.code)
+        out.writeInt(payload.size)
+        out.write(payload)
+        out.flush()
+    }
+}

@@ -1,0 +1,66 @@
+DroidLinux
+Copyright (C) 2026 Fede2782
+
+Licensed under the GNU General Public License v3.0 (GPL-3.0-only).
+See LICENSE for the full license text.
+
+================================================================================
+Upstream Inspirations, Attributions, and Third-Party Notices
+================================================================================
+
+DroidLinux is heavily inspired by and adapts code from the following open-source
+projects. Original copyright notices and license terms are preserved below and
+in adapted source files.
+
+1. DroidDeck
+   URL: https://gitlab.com/droiddeck/DroidDeck
+   License: GNU General Public License v3.0 (GPL-3.0)
+   Copyright (C) 2026 DroidDeck contributors
+   Components adapted:
+     - libddexec.so (freestanding static PIE ELF loader)
+     - libddwatchdog.so (orphan process watchdog)
+     - Native Userland runtime concepts (NativeGuest, ElfSeccompPatch,
+       ElfRunpath, GuestWorkers, RootSpawner, LinuxNetworkLinkComponent)
+     - libddnatv-hook.so native userland hooks (generalized for real users)
+
+2. cortex (libcortex-hook)
+   URL: https://github.com/ssfuisu/cortex
+   License: Apache License 2.0 (Apache-2.0)
+   Copyright (C) ssfuisu / cortex contributors
+   Components adapted:
+     - Foundation of libddnatv-hook.so path/syscall/identity interception
+
+3. Termux terminal-view & PTY JNI bridge
+   URL: https://github.com/termux/termux-app
+   License: GNU General Public License v3.0 (GPL-3.0)
+   Copyright (C) Fredrik Fornwall & Termux contributors
+   Components used/adapted:
+     - com.termux.termux-app:terminal-view
+     - app/src/main/cpp/termux/termux.c (rebuilt with 16 KiB ELF page alignment)
+
+4. DroidDeck Drivers & Drivers-CI (Architecture & Future GPU Milestones)
+   URL: https://gitlab.com/droiddeck/Drivers
+   URL: https://gitlab.com/droiddeck/Drivers-CI
+   License: GPL-3.0 (build/patch tooling) / MIT (Mesa)
+
+5. MaliBridge (Planned Milestone 5)
+   URL: https://github.com/ASEbrahim/MaliBridge
+   License: GPL-3.0-or-later with NOTICE
+   Copyright (C) ASEbrahim
+
+6. droiddeck-nonadreno-drivers (Planned Milestone 5)
+   URL: https://github.com/The412Banner/droiddeck-nonadreno-drivers
+   License: GPL-3.0 / MIT
+
+7. DirectAudio (Planned Milestone 3)
+   URL: https://github.com/The412Banner/directaudio
+   License: LGPL-2.1-or-later
+   Copyright (C) The412Banner
+
+8. Ubuntu 26.04 LTS & ubuntu-pro-client
+   URL: https://ubuntu.com
+   Base Linux userspace rootfs packaged via packages/rootfs/.
+
+9. Zstd-JNI & Apache Commons Compress
+   - com.github.luben:zstd-jni (BSD-2-Clause)
+   - org.apache.commons:commons-compress (Apache-2.0)

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Copyright (C) 2026 Fede2782 -->
+<!--
+    Dynamic Color adaptive icon tokens (Light mode).
+    Using concrete @android:color/system_accent* framework resources ensures Android 15-17
+    launchers resolve the active system Monet accent palette (e.g., blue or wallpaper theme)
+    even when the launcher's "Themed app icons" toggle is turned OFF.
+-->
+<resources>
+    <color name="ic_launcher_bg">@android:color/system_accent1_100</color>
+    <color name="ic_launcher_bg_ring">@android:color/system_accent1_200</color>
+    <color name="ic_launcher_fg_primary">@android:color/system_accent1_700</color>
+    <color name="ic_launcher_fg_accent">@android:color/system_accent2_600</color>
+    <color name="ic_launcher_fg_glyph">@android:color/system_accent1_50</color>
+</resources>

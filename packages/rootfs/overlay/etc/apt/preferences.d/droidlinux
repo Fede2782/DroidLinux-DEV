@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Fede2782
+# Block kernel, bootloader, initramfs, and host crash-reporter packages that cannot run
+# inside an unrooted Android container.
+
+Package: linux-image-* linux-headers-* linux-modules-* linux-generic* grub* initramfs-tools* plymouth* apport* whoopsie* snapd* systemd-sysv
+Pin: release *
+Pin-Priority: -1

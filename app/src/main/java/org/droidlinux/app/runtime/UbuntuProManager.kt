@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Fede2782
+
+package org.droidlinux.app.runtime
+
+import android.content.Context
+import android.system.Os
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.UUID
+
+/**
+ * Verified Ubuntu Pro attachment state returned by `pro status --format json`.
+ */
+data class UbuntuProStatus(
+    val attached: Boolean = false,
+    val esmInfraEnabled: Boolean = false,
+    val esmAppsEnabled: Boolean = false,
+    val expiresAt: String? = null,
+    val accountName: String? = null,
+    val errorMessage: String? = null,
+) {
+    /** True when attached and BOTH userspace ESM channels are active. */
+    val isFullyEnabled: Boolean
+        get() = attached && esmInfraEnabled && esmAppsEnabled
+}
+
+/**
+ * Manages non-interactive Ubuntu Pro attachment exclusively for userspace
+ * security update channels (`esm-infra` and `esm-apps` — 10 years of Ubuntu
+ * LTS security updates), deliberately excluding kernel services (`livepatch`,
+ * `fips`, `realtime-kernel`) that cannot run inside unrooted Android.
+ *
+ * Security invariants:
+ * - Writes the `--attach-config` YAML to a private `0600` temp file inside
+ *   `<rootfs>/tmp/`.
+ * - Overwrites the temp file with zeros and unlinks it in `finally` immediately
+ *   after `pro attach` finishes (whether it succeeded or failed).
+ * - Never persists the raw Ubuntu Pro token to SharedPreferences or logs.
+ */
+object UbuntuProManager {
+    const val PRO_DASHBOARD_URL = "https://ubuntu.com/pro/dashboard"
+
+    /** Services enabled exclusively by DroidLinux (never livepatch or kernel modules). */
+    val ALLOWED_SERVICES: List<String> = listOf("esm-infra", "esm-apps")
+
+    /**
+     * Generates the non-interactive `ubuntu-pro-client` attach configuration YAML.
+     * Rejects empty or whitespace/newline-containing tokens.
+     */
+    fun buildAttachConfigYaml(rawToken: String): String {
+        val token = rawToken.trim()
+        require(token.isNotEmpty() && token.none { it.isWhitespace() || it == ':' || it == '"' || it == '\'' }) {
+            "Invalid Ubuntu Pro token format."
+        }
+        return buildString {
+            append("token: ").append(token).append('\n')
+            append("enable_services:\n")
+            ALLOWED_SERVICES.forEach { svc ->
+                append("  - ").append(svc).append('\n')
+            }
+        }
+    }
+
+    /**
+     * Parses `pro status --format json` output into [UbuntuProStatus].
+     */
+    fun parseStatusJson(rawJson: String): UbuntuProStatus {
+        return try {
+            val trimmed = rawJson.trim()
+            val jsonStart = trimmed.indexOf('{')
+            if (jsonStart < 0) {
+                return UbuntuProStatus(errorMessage = "Unexpected pro status output (no JSON object).")
+            }
+            val root = JSONObject(trimmed.substring(jsonStart))
+            val attached = root.optBoolean("attached", false)
+            val expires = root.optString("expires", "").ifBlank { null }
+            val accountName = root.optJSONObject("account")?.optString("name", "")?.ifBlank { null }
+
+            var esmInfra = false
+            var esmApps = false
+            val services = root.optJSONArray("services")
+            if (services != null) {
+                for (i in 0 until services.length()) {
+                    val svc = services.optJSONObject(i) ?: continue
+                    val name = svc.optString("name", "")
+                    val status = svc.optString("status", "")
+                    if (name == "esm-infra") esmInfra = (status == "enabled")
+                    if (name == "esm-apps") esmApps = (status == "enabled")
+                }
+            }
+
+            UbuntuProStatus(
+                attached = attached,
+                esmInfraEnabled = esmInfra,
+                esmAppsEnabled = esmApps,
+                expiresAt = expires,
+                accountName = accountName,
+            )
+        } catch (e: Exception) {
+            UbuntuProStatus(errorMessage = "Failed to parse pro status JSON: ${e.message}")
+        }
+    }
+
+    /**
+     * Redacts Ubuntu Pro tokens and shadow hashes from diagnostic output.
+     */
+    fun redactSecrets(text: String): String {
+        var cleaned = text
+        cleaned = TOKEN_FIELD_REGEX.replace(cleaned, "token: [REDACTED]")
+        cleaned = PRO_ATTACH_ARG_REGEX.replace(cleaned, "pro attach [REDACTED]")
+        cleaned = SHADOW_HASH_REGEX.replace(cleaned, "[REDACTED_HASH]")
+        return cleaned
+    }
+
+    /**
+     * Attaches Ubuntu Pro non-interactively, enabling ONLY `esm-infra` and `esm-apps`,
+     * shreds the temporary YAML file immediately, and returns the verified [UbuntuProStatus].
+     */
+    fun attach(context: Context, rawToken: String): UbuntuProStatus {
+        val token = rawToken.trim()
+        val yaml = try {
+            buildAttachConfigYaml(token)
+        } catch (e: IllegalArgumentException) {
+            return UbuntuProStatus(errorMessage = e.message)
+        }
+
+        val root = LinuxRuntime.rootDir(context)
+        val tmpDir = File(root, "tmp").apply { mkdirs() }
+        val tempFileName = ".dl-pro-${UUID.randomUUID()}.yaml"
+        val hostTempFile = File(tmpDir, tempFileName)
+        val guestTempPath = "/tmp/$tempFileName"
+
+        val attachResult = try {
+            hostTempFile.writeText(yaml, Charsets.UTF_8)
+            runCatching { Os.chmod(hostTempFile.path, 0b110_000_000) } // 0600
+
+            // Primary path: single atomic --attach-config invocation.
+            val primary = RootSpawner.runElevated(
+                context = context,
+                guestArgv = listOf("pro", "attach", "--attach-config", guestTempPath),
+                timeoutSeconds = 180L,
+            )
+
+            if (primary.exitCode == 0) {
+                primary
+            } else {
+                // Fallback path: attach --no-auto-enable then enable strictly esm-infra & esm-apps.
+                val attachOnly = RootSpawner.runElevated(
+                    context = context,
+                    guestArgv = listOf("pro", "attach", token, "--no-auto-enable"),
+                    timeoutSeconds = 180L,
+                )
+                if (attachOnly.exitCode != 0) {
+                    attachOnly
+                } else {
+                    RootSpawner.runElevated(
+                        context = context,
+                        guestArgv = listOf("pro", "enable", "esm-infra", "esm-apps", "--assume-yes"),
+                        timeoutSeconds = 180L,
+                    )
+                }
+            }
+        } finally {
+            shredAndDelete(hostTempFile)
+        }
+
+        if (attachResult.exitCode != 0) {
+            val message = redactSecrets((attachResult.stderr + "\n" + attachResult.stdout).trim())
+                .ifEmpty { "Ubuntu Pro attach exited with code ${attachResult.exitCode}." }
+            return UbuntuProStatus(errorMessage = message)
+        }
+
+        val verified = queryStatus(context)
+        DroidLinuxPrefs.saveUbuntuProStatus(context, verified)
+        return verified
+    }
+
+    /**
+     * Queries live Ubuntu Pro status via `pro status --format json` and updates the UI cache.
+     */
+    fun queryStatus(context: Context): UbuntuProStatus {
+        val result = RootSpawner.runElevated(
+            context = context,
+            guestArgv = listOf("pro", "status", "--format", "json"),
+            timeoutSeconds = 60L,
+        )
+        if (result.exitCode != 0 && result.stdout.isBlank()) {
+            val err = redactSecrets(result.stderr.trim())
+                .ifEmpty { "Could not run 'pro status' (exit ${result.exitCode})." }
+            return DroidLinuxPrefs.cachedUbuntuProStatus(context).copy(errorMessage = err)
+        }
+        val parsed = parseStatusJson(result.stdout)
+        if (parsed.errorMessage == null) {
+            DroidLinuxPrefs.saveUbuntuProStatus(context, parsed)
+        }
+        return parsed
+    }
+
+    /**
+     * Detaches the Ubuntu Pro subscription cleanly via `pro detach --assume-yes`.
+     */
+    fun detach(context: Context): UbuntuProStatus {
+        val result = RootSpawner.runElevated(
+            context = context,
+            guestArgv = listOf("pro", "detach", "--assume-yes"),
+            timeoutSeconds = 90L,
+        )
+        if (result.exitCode != 0) {
+            return DroidLinuxPrefs.cachedUbuntuProStatus(context).copy(
+                errorMessage = redactSecrets(result.stderr.trim())
+                    .ifEmpty { "Detach failed (exit ${result.exitCode})." },
+            )
+        }
+        val detached = UbuntuProStatus(attached = false)
+        DroidLinuxPrefs.saveUbuntuProStatus(context, detached)
+        return detached
+    }
+
+    private fun shredAndDelete(file: File) {
+        if (!file.exists()) return
+        runCatching {
+            val length = file.length().toInt().coerceAtLeast(1)
+            RandomAccessFile(file, "rws").use { raf ->
+                raf.seek(0L)
+                raf.write(ByteArray(length))
+            }
+        }
+        file.delete()
+    }
+
+    private val TOKEN_FIELD_REGEX = Regex("""(?im)^(\s*token\s*:\s*).*$""")
+    private val PRO_ATTACH_ARG_REGEX = Regex("""pro\s+attach\s+(?!-)\S+""")
+    private val SHADOW_HASH_REGEX = Regex("""\$(?:y|6|5|2[aby])\$[^\s:]+""")
+}

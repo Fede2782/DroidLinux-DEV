@@ -1,0 +1,129 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Fede2782
+# Adapted from DroidDeck (https://gitlab.com/droiddeck/DroidDeck),
+# Copyright (C) 2026 DroidDeck contributors.
+#
+# Guest client for Android's RootSpawner service. Connects to the app's
+# UID-verified abstract Unix socket (<applicationId>.root), sends the requested
+# argv/env/cwd alongside stdin/stdout/stderr via SCM_RIGHTS, forwards POSIX
+# signals, and returns the elevated child's exit code.
+
+import array
+import json
+import os
+import signal
+import socket
+import struct
+import sys
+
+SOCKET_CONFIG_FILE = "/etc/droidlinux/root-socket"
+DEFAULT_SOCKET_NAME = "org.droidlinux.app.root"
+
+
+def resolve_socket_name() -> str:
+    """Return the abstract Unix socket address for DroidLinux's RootSpawner."""
+    name = os.environ.get("DROIDLINUX_ROOT_SOCKET", "").strip()
+    if not name:
+        try:
+            with open(SOCKET_CONFIG_FILE, encoding="utf-8") as handle:
+                name = handle.read().strip()
+        except OSError:
+            name = ""
+    return "\0" + (name or DEFAULT_SOCKET_NAME)
+
+
+def send_frame(sock: socket.socket, kind: str, payload: bytes) -> None:
+    """Write a length-prefixed control frame: [1-byte kind][int32 BE len][payload]."""
+    sock.sendall(kind.encode("ascii") + struct.pack(">i", len(payload)) + payload)
+
+
+def recv_exact(sock: socket.socket, length: int) -> bytes | None:
+    """Read exactly length bytes from sock, or return None on EOF."""
+    chunks = bytearray()
+    while len(chunks) < length:
+        piece = sock.recv(length - len(chunks))
+        if not piece:
+            return None
+        chunks.extend(piece)
+    return bytes(chunks)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print("usage: droidlinux-root [--check] <command> [arg ...]", file=sys.stderr)
+        return 2
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.connect(resolve_socket_name())
+    except OSError as exc:
+        print(f"droidlinux-root: cannot reach DroidLinux root service: {exc}", file=sys.stderr)
+        return 126
+
+    if argv[1] == "--check":
+        sock.close()
+        return 0
+
+    # Sanitize loader and PRoot variables before requesting elevated execution.
+    clean_env = dict(os.environ)
+    for key in ("LD_PRELOAD", "PROOT_FASTPATH", "DROIDLINUX_ROOT_SOCKET"):
+        clean_env.pop(key, None)
+    for key in [k for k in clean_env if k.startswith("PROOT_")]:
+        clean_env.pop(key, None)
+
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = "/"
+
+    request_body = json.dumps({
+        "argv": argv[1:],
+        "env": clean_env,
+        "cwd": cwd,
+    }).encode("utf-8")
+
+    stdio_fds = array.array("i", [0, 1, 2])
+    header = b"R" + struct.pack(">i", len(request_body))
+    sock.sendmsg([header], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, stdio_fds)])
+    sock.sendall(request_body)
+
+    def forward_signal(signum: int, _frame) -> None:
+        try:
+            send_frame(sock, "S", str(signum).encode("ascii"))
+        except OSError:
+            pass
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2):
+        signal.signal(sig, forward_signal)
+    signal.signal(signal.SIGTSTP, signal.SIG_IGN)
+
+    exit_code = 1
+    while True:
+        try:
+            head = recv_exact(sock, 5)
+        except InterruptedError:
+            continue
+        except OSError:
+            break
+        if head is None:
+            break
+
+        kind = chr(head[0])
+        payload_len = struct.unpack(">i", head[1:5])[0]
+        payload = recv_exact(sock, payload_len) or b""
+        if kind == "E":
+            print("droidlinux-root: " + payload.decode("utf-8", errors="replace"), file=sys.stderr)
+        elif kind == "X":
+            try:
+                exit_code = int(payload.decode("ascii").strip() or "1")
+            except ValueError:
+                exit_code = 1
+            break
+
+    sock.close()
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

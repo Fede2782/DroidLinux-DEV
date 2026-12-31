@@ -1,0 +1,72 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Fede2782
+#
+# Shadow password verifier for DroidLinux sudo.
+# Reads a candidate password on stdin (never passed on argv) and compares it
+# against the stored hash in /etc/shadow using libcrypt's crypt(3) via ctypes
+# so both yescrypt ($y$) and SHA-512 ($6$) hashes are supported uniformly.
+
+import ctypes
+import ctypes.util
+import hmac
+import sys
+
+SHADOW_PATH = "/etc/shadow"
+
+
+def load_crypt_fn():
+    """Load libcrypt.so.1 / libcrypt.so.2 crypt() symbol for yescrypt & SHA-512 support."""
+    candidates = ("libcrypt.so.1", "libcrypt.so.2", ctypes.util.find_library("crypt"))
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            lib = ctypes.CDLL(candidate)
+            fn = lib.crypt
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            fn.restype = ctypes.c_char_p
+            return fn
+        except OSError:
+            continue
+    return None
+
+
+def read_shadow_hash(username: str) -> str | None:
+    """Return the password hash field from /etc/shadow for username, or None."""
+    try:
+        with open(SHADOW_PATH, "r", encoding="utf-8") as handle:
+            for raw_line in handle:
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                fields = line.split(":")
+                if len(fields) >= 2 and fields[0] == username:
+                    return fields[1]
+    except OSError:
+        return None
+    return None
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or not argv[1]:
+        return 2
+    username = argv[1]
+    stored_hash = read_shadow_hash(username)
+    if not stored_hash or stored_hash in ("!", "*", "!!", "x"):
+        return 1
+
+    candidate = sys.stdin.readline().rstrip("\r\n")
+    crypt_fn = load_crypt_fn()
+    if crypt_fn is None:
+        return 3
+
+    computed = crypt_fn(candidate.encode("utf-8"), stored_hash.encode("ascii"))
+    if not computed:
+        return 1
+    computed_str = computed.decode("ascii", errors="ignore")
+    return 0 if hmac.compare_digest(computed_str, stored_hash) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
