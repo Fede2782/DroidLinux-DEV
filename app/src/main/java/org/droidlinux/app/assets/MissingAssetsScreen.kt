@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.dp
 import org.droidlinux.app.ui.ExpressiveSegmentedGroup
 import org.droidlinux.app.ui.ExpressiveSettingItem
 import org.droidlinux.app.ui.ExpressiveStatusBanner
-import org.droidlinux.app.ui.rememberSafeDevicePadding
+import org.droidlinux.app.ui.rememberSafeDeviceInsets
 
 /**
  * Material 3 Expressive blocking warning screen displayed whenever required
@@ -54,7 +54,7 @@ fun MissingAssetsScreen(
     onOpenSettings: () -> Unit,
     onExit: () -> Unit,
 ) {
-    val safePadding = rememberSafeDevicePadding()
+    val safe = rememberSafeDeviceInsets()
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -63,9 +63,13 @@ fun MissingAssetsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(safePadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(
+                    start = safe.start + 20.dp,
+                    top = safe.top + 16.dp,
+                    end = safe.end + 20.dp,
+                    bottom = safe.bottom + 16.dp,
+                ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(

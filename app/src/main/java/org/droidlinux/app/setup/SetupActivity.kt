@@ -62,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,11 +93,12 @@ import org.droidlinux.app.runtime.UserProvisioner
 import org.droidlinux.app.settings.SettingsActivity
 import org.droidlinux.app.terminal.MainSessionActivity
 import org.droidlinux.app.ui.DroidLinuxTheme
+import org.droidlinux.app.ui.ExpandableProcessLogCard
 import org.droidlinux.app.ui.ExpressiveSegmentedGroup
 import org.droidlinux.app.ui.ExpressiveSettingItem
 import org.droidlinux.app.ui.ExpressiveStatusBanner
 import org.droidlinux.app.ui.ExpressiveSwitchItem
-import org.droidlinux.app.ui.rememberSafeDevicePadding
+import org.droidlinux.app.ui.rememberSafeDeviceInsets
 
 /**
  * First-Boot Setup Wizard (Material 3 Design Expressive) for Milestone 1:
@@ -141,7 +143,7 @@ private fun SetupWizardHost(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val safePadding = rememberSafeDevicePadding()
+    val safe = rememberSafeDeviceInsets()
 
     var assetReport by remember {
         mutableStateOf(AssetIntegrityChecker.check(context, LinuxRuntime.rootDir(context)))
@@ -198,13 +200,21 @@ private fun SetupWizardHost(
     var proToken by remember { mutableStateOf("") }
     var showProToken by remember { mutableStateOf(false) }
 
-    // Step 5: Provisioning progress state
+    // Step 5: Provisioning progress & expandable live logs
     var provisioningStarted by remember { mutableStateOf(false) }
     var provisioningProgress by remember { mutableFloatStateOf(0f) }
     var provisioningStatus by remember { mutableStateOf("Preparing Ubuntu 26.04 LTS…") }
     var provisioningError by remember { mutableStateOf<String?>(null) }
     var provisioningDone by remember { mutableStateOf(false) }
     var proAttachResult by remember { mutableStateOf<UbuntuProStatus?>(null) }
+    val provisioningLogs = remember { mutableStateListOf<String>() }
+
+    fun appendSetupLog(line: String) {
+        scope.launch(Dispatchers.Main) {
+            if (provisioningLogs.size >= 800) provisioningLogs.removeAt(0)
+            provisioningLogs.add(line)
+        }
+    }
 
     fun runProvisioning() {
         provisioningStarted = true
@@ -212,6 +222,8 @@ private fun SetupWizardHost(
         provisioningDone = false
         provisioningProgress = 0.02f
         provisioningStatus = "Starting Milestone 1 provisioning…"
+        provisioningLogs.clear()
+        provisioningLogs.add("==> Starting Ubuntu 26.04 LTS setup")
 
         scope.launch {
             try {
@@ -219,25 +231,30 @@ private fun SetupWizardHost(
                     val root = LinuxRuntime.rootDir(context)
 
                     // Phase 1: Extract Ubuntu 26.04 LTS base rootfs & verify SHA-256.
+                    appendSetupLog("==> Phase 1: Extracting Ubuntu 26.04 LTS base rootfs")
                     LinuxRuntime.extractRootfsFromAssets(context, assetReport) { progress, label ->
                         provisioningProgress = (progress * 0.65f).coerceIn(0.02f, 0.65f)
                         provisioningStatus = label
                     }
+                    appendSetupLog("==> Rootfs extracted & verified")
 
-                    // Phase 2: Prepare Native Userland (relative symlinks, seccomp patch, RUNPATH).
+                    // Phase 2: Prepare Native Userland (relative symlinks, seccomp patch, NSS, RUNPATH).
                     provisioningProgress = 0.72f
-                    provisioningStatus = "Preparing Native Userland (seccomp & symlinks)…"
+                    provisioningStatus = "Preparing Native Userland (seccomp, DNS & symlinks)…"
+                    appendSetupLog("==> Phase 2: Preparing Native Userland (symlinks, seccomp, NSS, RUNPATH)")
                     NativeGuest.prepare(root)
 
-                    // Phase 3: Publish dynamic DNS so Ubuntu Pro & apt can reach the network immediately.
+                    // Phase 3: Publish dynamic DNS & start Android-backed GuestNameService/GuestDnsServer.
                     provisioningProgress = 0.78f
-                    provisioningStatus = "Configuring dynamic DNS resolver…"
+                    provisioningStatus = "Starting Android-backed DNS resolver…"
+                    appendSetupLog("==> Phase 3: Starting GuestNameService & GuestDnsServer")
                     LinuxNetworkLinkComponent(context, root).publishNow()
 
                     // Phase 4: Provision configured non-root user, groups, /etc/shadow, and sudo policy.
                     provisioningProgress = 0.84f
                     provisioningStatus = "Creating Linux user '$username' and groups…"
                     val cleanFullName = UserProvisioner.sanitizeFullName(fullName.ifBlank { username })
+                    appendSetupLog("==> Phase 4: Provisioning user '${username.trim()}' (sudo password=$sudoRequirePassword)")
                     UserProvisioner.provisionUser(
                         rootDir = root,
                         fullNameRaw = cleanFullName,
@@ -256,16 +273,16 @@ private fun SetupWizardHost(
                     confirmPassword = ""
 
                     // Phase 4b: Sync Android per-app language, install Ubuntu language packs,
-                    // configure /etc/default/keyboard, and apply tzdata timezone.
+                    // configure /etc/default/keyboard, generate unpacked locales, and apply tzdata.
                     provisioningProgress = 0.87f
                     val hostLocale = SystemEnvironmentSync.resolveHostConfig(context)
                     val syncRes = SystemEnvironmentSync.syncAndInstall(
                         context = context,
                         rootDir = root,
                         config = hostLocale,
-                    ) { status ->
-                        provisioningStatus = status
-                    }
+                        onStatus = { status -> provisioningStatus = status },
+                        onLogLine = { line -> appendSetupLog(line) },
+                    )
                     if (syncRes.warning != null) {
                         provisioningStatus = syncRes.warning
                     }
@@ -275,7 +292,10 @@ private fun SetupWizardHost(
                     if (trimmedToken.isNotEmpty()) {
                         provisioningProgress = 0.94f
                         provisioningStatus = "Attaching Ubuntu Pro (esm-infra & esm-apps)…"
-                        val status = UbuntuProManager.attach(context, trimmedToken)
+                        appendSetupLog("==> Phase 5: Attaching Ubuntu Pro (esm-infra & esm-apps)")
+                        val status = UbuntuProManager.attach(context, trimmedToken) { line ->
+                            appendSetupLog(line)
+                        }
                         proAttachResult = status
                         proToken = ""
                     }
@@ -283,52 +303,66 @@ private fun SetupWizardHost(
                     DroidLinuxPrefs.setSetupComplete(context, true)
                     provisioningProgress = 1.0f
                     provisioningStatus = "Ubuntu 26.04 LTS is ready!"
+                    appendSetupLog("==> Setup complete!")
                     provisioningDone = true
                 }
             } catch (e: Exception) {
+                appendSetupLog("!! ERROR: ${e.message ?: e}")
                 provisioningError = e.message ?: e.toString()
             }
         }
     }
 
+    // Edge-to-edge layout: Material 3 surface fills the entire display including status & nav bars,
+    // while interactive header, scrollable body, and footer respect `safe` insets cleanly.
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(safePadding)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-        ) {
-            // Top wizard progress bar (steps 1..5).
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top wizard progress header (extends cleanly beneath status bar & camera cutout).
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = safe.start + 20.dp,
+                        end = safe.end + 20.dp,
+                        top = safe.top + 8.dp,
+                        bottom = 8.dp,
+                    ),
             ) {
-                Text(
-                    text = "Step ${step + 1} of 5",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Open Settings")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Step ${step + 1} of 5",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Open Settings")
+                    }
                 }
+
+                LinearWavyProgressIndicator(
+                    progress = { (step + 1) / 5f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-
-            LinearWavyProgressIndicator(
-                progress = { (step + 1) / 5f },
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
 
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = safe.start + 20.dp,
+                        end = safe.end + 20.dp,
+                        top = 12.dp,
+                        bottom = if (step == 4) safe.bottom + 20.dp else 12.dp,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 when (step) {
@@ -391,6 +425,7 @@ private fun SetupWizardHost(
                             errorText = provisioningError,
                             done = provisioningDone,
                             proStatus = proAttachResult,
+                            logs = provisioningLogs,
                             onRetry = { runProvisioning() },
                             onLaunchTerminal = onSetupFinished,
                         )
@@ -398,91 +433,99 @@ private fun SetupWizardHost(
                 }
             }
 
-            // Bottom wizard navigation bar (hidden during active provisioning once launched).
+            // Bottom wizard navigation bar (surface extends behind navigation gesture handle).
             if (step < 4) {
-                Spacer(modifier = Modifier.height(12.dp))
                 val canAdvance = when (step) {
                     2 -> UserProvisioner.validateUsername(username.trim()) == null &&
                         UserProvisioner.validatePassword(password, confirmPassword) == null
                     else -> true
                 }
 
-                if (step == 3) {
-                    // Stack Step 4 (Ubuntu Pro) actions vertically so all buttons have uniform
-                    // height, single-line labels, and crisp alignment on every screen width.
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Button(
-                            enabled = canAdvance,
-                            onClick = { step = 4 },
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = safe.start + 20.dp,
+                            end = safe.end + 20.dp,
+                            top = 10.dp,
+                            bottom = safe.bottom + 14.dp,
+                        ),
+                ) {
+                    if (step == 3) {
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = if (proToken.trim().isNotEmpty()) "Attach & Install" else "Install & Start",
-                                maxLines = 1,
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-
-                        if (proToken.trim().isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = {
-                                    proToken = ""
-                                    step = 4
-                                },
+                            Button(
+                                enabled = canAdvance,
+                                onClick = { step = 4 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Skip Ubuntu Pro & Install", maxLines = 1)
+                                Text(
+                                    text = if (proToken.trim().isNotEmpty()) "Attach & Install" else "Install & Start",
+                                    maxLines = 1,
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
-                        } else {
-                            FilledTonalButton(
-                                onClick = {
-                                    proToken = ""
-                                    step = 4
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Skip for now", maxLines = 1)
-                            }
-                        }
 
-                        TextButton(
-                            onClick = { step-- },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Back", maxLines = 1)
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (step > 0) {
-                            OutlinedButton(
+                            if (proToken.trim().isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        proToken = ""
+                                        step = 4
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Skip Ubuntu Pro & Install", maxLines = 1)
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        proToken = ""
+                                        step = 4
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Skip for now", maxLines = 1)
+                                }
+                            }
+
+                            TextButton(
                                 onClick = { step-- },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Back", maxLines = 1)
                             }
                         }
-
-                        Button(
-                            enabled = canAdvance,
-                            onClick = { step++ },
-                            modifier = Modifier.weight(1f),
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Continue", maxLines = 1)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                            if (step > 0) {
+                                OutlinedButton(
+                                    onClick = { step-- },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Back", maxLines = 1)
+                                }
+                            }
+
+                            Button(
+                                enabled = canAdvance,
+                                onClick = { step++ },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Continue", maxLines = 1)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -754,6 +797,7 @@ private fun ProvisioningStep(
     errorText: String?,
     done: Boolean,
     proStatus: UbuntuProStatus?,
+    logs: List<String>,
     onRetry: () -> Unit,
     onLaunchTerminal: () -> Unit,
 ) {
@@ -843,6 +887,13 @@ private fun ProvisioningStep(
                 Text("Open Multi-Tab Terminal")
             }
         }
+
+        // Collapsible live terminal log viewer (shows apt, locale-gen, tzdata, and Ubuntu Pro output).
+        ExpandableProcessLogCard(
+            lines = logs,
+            title = "Setup Logs",
+            initiallyExpanded = false,
+        )
     }
 }
 

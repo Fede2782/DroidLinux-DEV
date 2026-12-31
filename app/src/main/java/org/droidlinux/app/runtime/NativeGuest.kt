@@ -94,7 +94,9 @@ object NativeGuest {
      * Prepares an extracted rootfs for Native Userland execution:
      * 1. Converts absolute guest symlinks to relative symlinks so the kernel and ld.so resolve them cleanly.
      * 2. Patches Android seccomp-blocked syscall & termios2 sites in `ld.so` and `libc.so.6`.
-     * 3. Mirrors library `DT_RUNPATH` directories into `/etc/ld.so.conf.d/`.
+     * 3. Stages the `libnss_droiddeck_android.so.2` NSS module symlink pointing to `libddnatv-hook.so`
+     *    and ensures [GuestNameService] + [GuestDnsServer] are active for DNS resolution.
+     * 4. Mirrors library `DT_RUNPATH` directories into `/etc/ld.so.conf.d/`.
      */
     @Synchronized
     fun prepare(root: File) {
@@ -108,7 +110,54 @@ object NativeGuest {
             Log.i(TAG, "Patched $patched seccomp/termios2 instruction sites in ld.so and libc.so.6")
         }
 
+        prepareNameService(root)
+        GuestNameService.ensureStarted(root)
+        GuestDnsServer.ensureStarted(root)
         syncLibraryDirs(root)
+    }
+
+    /**
+     * Stages `usr/lib/libnss_droiddeck_android.so.2 -> libddnatv-hook.so` so glibc's NSS
+     * loader routes host resolution through `libddnatv-hook.so` + [GuestNameService].
+     */
+    internal fun prepareNameService(root: File) {
+        val hookPath = hook(root).toPath()
+        if (!Files.isRegularFile(hookPath)) return
+        val nssModule = hookPath.resolveSibling("libnss_droiddeck_android.so.2")
+        val relative = nssModule.parent.relativize(hookPath)
+        runCatching {
+            if (Files.isSymbolicLink(nssModule) && Files.readSymbolicLink(nssModule) == relative) return
+            val staged = nssModule.resolveSibling(".${nssModule.fileName}.staged")
+            Files.deleteIfExists(staged)
+            try {
+                Files.createSymbolicLink(staged, relative)
+                Files.move(staged, nssModule, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                Files.deleteIfExists(staged)
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Could not stage ${nssModule.fileName}: ${err.message}")
+        }
+    }
+
+    /**
+     * Resolves a POSIX locale guaranteed to exist as an unpacked directory under
+     * `<root>/usr/lib/locale/` (which glibc requires when `LOCPATH` is set in Native Userland),
+     * preventing `bash: warning: setlocale: ...: No such file or directory`.
+     */
+    internal fun resolveAvailableNativeLocale(root: File, desiredPosixLocale: String): String {
+        val localeDir = File(root, "usr/lib/locale")
+        fun hasUnpacked(posix: String): Boolean {
+            val base = posix.substringBefore('.')
+            val candidates = listOf(posix, "$base.utf8", "$base.UTF-8", base)
+            return candidates.any { File(localeDir, "$it/LC_CTYPE").isFile }
+        }
+        return when {
+            hasUnpacked(desiredPosixLocale) -> desiredPosixLocale
+            hasUnpacked("en_US.UTF-8") -> "en_US.UTF-8"
+            hasUnpacked("C.UTF-8") -> "C.UTF-8"
+            else -> "C.UTF-8"
+        }
     }
 
     /**
@@ -175,7 +224,13 @@ object NativeGuest {
         val localeCfg = SystemEnvironmentSync.resolveHostConfig(context)
         // Use C.UTF-8 for elevated system maintenance commands (apt/dpkg/pro) so they never
         // emit Perl locale warnings before locale-gen finishes generating a new user locale.
-        val effectiveLang = if (asRoot) "C.UTF-8" else localeCfg.posixLocale
+        // For interactive user shells, verify the unpacked locale directory exists under
+        // $LOCPATH (<root>/usr/lib/locale) before exporting LANG/LC_ALL.
+        val effectiveLang = if (asRoot) {
+            "C.UTF-8"
+        } else {
+            resolveAvailableNativeLocale(root, localeCfg.posixLocale)
+        }
         val effectiveLanguage = if (asRoot) "C" else localeCfg.languageEnv
         val sessionId = GuestWorkers.currentSessionId()
 

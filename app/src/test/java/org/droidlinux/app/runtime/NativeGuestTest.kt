@@ -48,4 +48,31 @@ class NativeGuestTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun stagesNameServiceSymlinkAndResolvesUnpackedLocalesSafely() {
+        val root = Files.createTempDirectory("dl-native-nss-locale").toFile()
+        try {
+            val hook = File(root, NativeGuest.HOOK_REL_PATH).apply { parentFile?.mkdirs() }
+            hook.writeText("fake-hook")
+
+            NativeGuest.prepareNameService(root)
+            val nss = File(root, "usr/lib/libnss_droiddeck_android.so.2").toPath()
+            assertTrue(Files.isSymbolicLink(nss))
+            assertEquals("libddnatv-hook.so", Files.readSymbolicLink(nss).toString())
+
+            // Before any unpacked locale exists, falls back cleanly to C.UTF-8.
+            assertEquals("C.UTF-8", NativeGuest.resolveAvailableNativeLocale(root, "fr_FR.UTF-8"))
+
+            // With unpacked en_US.utf8 present, falls back to en_US.UTF-8 until fr_FR.utf8 is generated.
+            File(root, "usr/lib/locale/en_US.utf8/LC_CTYPE").apply { parentFile?.mkdirs(); writeText("ok") }
+            assertEquals("en_US.UTF-8", NativeGuest.resolveAvailableNativeLocale(root, "fr_FR.UTF-8"))
+
+            // Once unpacked fr_FR.utf8 exists, resolves fr_FR.UTF-8 directly.
+            File(root, "usr/lib/locale/fr_FR.utf8/LC_CTYPE").apply { parentFile?.mkdirs(); writeText("ok") }
+            assertEquals("fr_FR.UTF-8", NativeGuest.resolveAvailableNativeLocale(root, "fr_FR.UTF-8"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

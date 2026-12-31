@@ -14,15 +14,17 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
  * Pixel-level physical safe inset rectangle combining Android `safeDrawing`
- * (systemBars + displayCutout + IME) with geometric clearance for physical
+ * (systemBars + displayCutout + IME) with exact geometric clearance for physical
  * rounded display corners (`RoundedCorner`).
  */
 data class SafeInsetsPx(
@@ -33,29 +35,66 @@ data class SafeInsetsPx(
 )
 
 /**
+ * Logical `Dp` safe-area insets for edge-to-edge Material 3 Expressive layouts.
+ *
+ * Per Android 15–17 edge-to-edge guidelines, colored surfaces (top bars, bottom
+ * extra-keys bar, screen backgrounds) extend full-bleed behind system bars and
+ * cutouts while ONLY interactive content (text, icons, buttons, terminal cells)
+ * is padded by these insets.
+ */
+data class SafeDeviceInsetsDp(
+    val start: Dp,
+    val top: Dp,
+    val end: Dp,
+    val bottom: Dp,
+) {
+    fun toPaddingValues(): PaddingValues = PaddingValues(start = start, top = top, end = end, bottom = bottom)
+}
+
+/**
  * Pure geometric inset calculations for display cutouts and rounded corners.
  *
- * On Android 15-17 devices with punch-hole cameras and steep rounded display
- * corners, UI elements or terminal columns drawn flush against a corner can be
- * physically clipped even when system bars are hidden or in landscape mode.
+ * Instead of blindly applying a large symmetric horizontal inset even when the
+ * status bar or navigation bar already pushes content past the corner curve
+ * (which would create ugly side borders on portrait phones), we:
+ *  1. Ensure `top` and `bottom` clear at least `r * (1 - cos(45°))` for their corners.
+ *  2. Compute the exact horizontal circular-arc chord inset at the already-secured
+ *     vertical distance `y`:
+ *       `x(y) = 0` when `y >= r`, else `r - sqrt(r^2 - (r - y)^2)`.
  *
- * Corner clearance formula: for a circular corner of radius `r`, the diagonal
- * inset from the outer bounding corner to the arc at 45 degrees is:
- *   `r * (1 - cos(45°))` ≈ `0.2929 * r`
- * Adding a small breathing margin (`extraMarginPx`) guarantees zero text/UI clipping.
+ * This guarantees zero clipping on every orientation and rounded display while
+ * keeping portrait screens clean and border-free.
  */
 object SafeDeviceInsets {
     private val ONE_MINUS_COS_45 = 1.0 - cos(Math.PI / 4.0)
 
-    /** Compute geometric pixel clearance for a single rounded corner radius. */
+    /** Compute 45-degree diagonal pixel clearance for a single rounded corner radius. */
     fun cornerClearancePx(radiusPx: Int, extraMarginPx: Int = 0): Int {
         if (radiusPx <= 0) return 0
         return ceil(radiusPx * ONE_MINUS_COS_45).toInt() + extraMarginPx.coerceAtLeast(0)
     }
 
     /**
+     * Compute the exact horizontal inset needed to clear a circular corner of [radiusPx]
+     * at vertical distance [verticalInsetPx] from the screen edge. Returns `0` once
+     * [verticalInsetPx] reaches or exceeds [radiusPx].
+     */
+    fun horizontalCornerClearancePx(
+        radiusPx: Int,
+        verticalInsetPx: Int,
+        extraMarginPx: Int = 0,
+    ): Int {
+        if (radiusPx <= 0 || verticalInsetPx >= radiusPx) return 0
+        val dy = (radiusPx - verticalInsetPx.coerceAtLeast(0)).toDouble()
+        val r = radiusPx.toDouble()
+        val chord = r - sqrt((r * r - dy * dy).coerceAtLeast(0.0))
+        val px = ceil(chord).toInt()
+        return if (px <= 0) 0 else px + extraMarginPx.coerceAtLeast(0)
+    }
+
+    /**
      * Merge physical `safeDrawing` insets (system bars + display cutout + IME) with
-     * rounded corner clearances for all four corners.
+     * exact circular-arc rounded corner clearances for all four corners.
      */
     fun computeSafeInsetsPx(
         safeDrawingLeft: Int,
@@ -68,15 +107,32 @@ object SafeDeviceInsets {
         bottomRightRadius: Int,
         extraCornerMarginPx: Int = 0,
     ): SafeInsetsPx {
-        val tl = cornerClearancePx(topLeftRadius, extraCornerMarginPx)
-        val tr = cornerClearancePx(topRightRadius, extraCornerMarginPx)
-        val bl = cornerClearancePx(bottomLeftRadius, extraCornerMarginPx)
-        val br = cornerClearancePx(bottomRightRadius, extraCornerMarginPx)
+        val top = max(
+            safeDrawingTop,
+            max(
+                cornerClearancePx(topLeftRadius, extraCornerMarginPx),
+                cornerClearancePx(topRightRadius, extraCornerMarginPx),
+            ),
+        )
+        val bottom = max(
+            safeDrawingBottom,
+            max(
+                cornerClearancePx(bottomLeftRadius, extraCornerMarginPx),
+                cornerClearancePx(bottomRightRadius, extraCornerMarginPx),
+            ),
+        )
 
-        val left = max(safeDrawingLeft, max(tl, bl))
-        val top = max(safeDrawingTop, max(tl, tr))
-        val right = max(safeDrawingRight, max(tr, br))
-        val bottom = max(safeDrawingBottom, max(bl, br))
+        val leftCorner = max(
+            horizontalCornerClearancePx(topLeftRadius, top, extraCornerMarginPx),
+            horizontalCornerClearancePx(bottomLeftRadius, bottom, extraCornerMarginPx),
+        )
+        val rightCorner = max(
+            horizontalCornerClearancePx(topRightRadius, top, extraCornerMarginPx),
+            horizontalCornerClearancePx(bottomRightRadius, bottom, extraCornerMarginPx),
+        )
+
+        val left = max(safeDrawingLeft, leftCorner)
+        val right = max(safeDrawingRight, rightCorner)
         return SafeInsetsPx(left = left, top = top, right = right, bottom = bottom)
     }
 
@@ -103,17 +159,12 @@ object SafeDeviceInsets {
 }
 
 /**
- * Composable safe-area padding that respects system bars, camera punch-hole cutouts,
- * IME keyboard height, AND physical rounded display corners on every orientation,
- * locale direction, and multi-window configuration.
- *
- * Important: never installs a `ViewCompat.setOnApplyWindowInsetsListener` on Compose's
- * root `AndroidComposeView` (doing so overwrites Compose's internal `WindowInsetsHolder`
- * listener). Instead, reading `ComposeWindowInsets.safeDrawing` and `LocalConfiguration`
- * triggers recomposition automatically on every inset, IME, or rotation change.
+ * Returns individual logical safe-area insets (`start`, `top`, `end`, `bottom`) so screens
+ * can render edge-to-edge colored surfaces while keeping text, icons, buttons, and PTY
+ * cells strictly inside cutouts, system bars, IME, and rounded display corners.
  */
 @Composable
-fun rememberSafeDevicePadding(extraCornerMarginDp: Int = 2): PaddingValues {
+fun rememberSafeDeviceInsets(extraCornerMarginDp: Int = 2): SafeDeviceInsetsDp {
     val view = LocalView.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -148,7 +199,7 @@ fun rememberSafeDevicePadding(extraCornerMarginDp: Int = 2): PaddingValues {
     )
 
     return with(density) {
-        PaddingValues(
+        SafeDeviceInsetsDp(
             start = startPx.toDp(),
             top = merged.top.toDp(),
             end = endPx.toDp(),
@@ -156,3 +207,8 @@ fun rememberSafeDevicePadding(extraCornerMarginDp: Int = 2): PaddingValues {
         )
     }
 }
+
+/** Convenience wrapper returning [rememberSafeDeviceInsets] as [PaddingValues]. */
+@Composable
+fun rememberSafeDevicePadding(extraCornerMarginDp: Int = 2): PaddingValues =
+    rememberSafeDeviceInsets(extraCornerMarginDp).toPaddingValues()

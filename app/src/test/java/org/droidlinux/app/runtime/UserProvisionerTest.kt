@@ -83,13 +83,16 @@ class UserProvisionerTest {
 
             val policy1 = File(tempRoot, "etc/droidlinux/sudo-policy").readText()
             assertTrue(policy1.contains("require_password=1"))
-            assertTrue(File(tempRoot, "etc/sudoers.d/10-droidlinux").readText().contains("alex ALL=(ALL:ALL) ALL"))
+            val sudoersFile = File(tempRoot, "etc/sudoers.d/10-droidlinux")
+            assertTrue(sudoersFile.readText().contains("alex ALL=(ALL:ALL) ALL"))
+            // Simulate Android's 0440 read-only mode on 10-droidlinux to verify atomic replacement never throws EACCES.
+            assertTrue(sudoersFile.setReadOnly())
 
             // Toggle sudo to passwordless and verify live policy update.
             UserProvisioner.updateSudoPolicy(tempRoot, "alex", requirePassword = false)
             val policy0 = File(tempRoot, "etc/droidlinux/sudo-policy").readText()
             assertTrue(policy0.contains("require_password=0"))
-            assertTrue(File(tempRoot, "etc/sudoers.d/10-droidlinux").readText().contains("NOPASSWD: ALL"))
+            assertTrue(sudoersFile.readText().contains("NOPASSWD: ALL"))
 
             assertTrue(File(tempRoot, "home/alex/.bashrc").isFile)
             assertTrue(File(tempRoot, "home/alex/.profile").isFile)

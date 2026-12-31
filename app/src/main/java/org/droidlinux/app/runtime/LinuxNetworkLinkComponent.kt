@@ -27,9 +27,15 @@ class LinuxNetworkLinkComponent(
     private val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val lock = Any()
     private var callback: ConnectivityManager.NetworkCallback? = null
+    private var acquiredDns = false
 
-    /** Immediately publish the current active network's DNS servers and `/etc/hosts`. */
+    /**
+     * Immediately starts the Android-backed [GuestNameService] (`/run/nscd/socket`) and
+     * [GuestDnsServer] (`/run/nscd/dns-port`) and publishes `/etc/resolv.conf` + `/etc/hosts`.
+     */
     fun publishNow() {
+        GuestNameService.ensureStarted(rootDir)
+        GuestDnsServer.ensureStarted(rootDir)
         val active = connectivity.activeNetwork
         val linkProps = active?.let { runCatching { connectivity.getLinkProperties(it) }.getOrNull() }
         synchronized(lock) {
@@ -37,8 +43,15 @@ class LinuxNetworkLinkComponent(
         }
     }
 
-    /** Start monitoring default network link-property changes. */
+    /** Start monitoring default network link-property changes and keep guest DNS services active. */
     fun start() {
+        GuestNameService.ensureStarted(rootDir)
+        synchronized(lock) {
+            if (!acquiredDns) {
+                GuestDnsServer.acquire(rootDir)
+                acquiredDns = true
+            }
+        }
         publishNow()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
@@ -59,9 +72,15 @@ class LinuxNetworkLinkComponent(
             .onFailure { Log.w(TAG, "Could not register network callback: ${it.message}") }
     }
 
-    /** Stop monitoring network changes. */
+    /** Stop monitoring network changes and release our reference to [GuestDnsServer]. */
     fun stop() {
-        val cb = synchronized(lock) { callback.also { callback = null } } ?: return
+        val cb = synchronized(lock) {
+            if (acquiredDns) {
+                GuestDnsServer.release(rootDir)
+                acquiredDns = false
+            }
+            callback.also { callback = null }
+        } ?: return
         runCatching { connectivity.unregisterNetworkCallback(cb) }
     }
 

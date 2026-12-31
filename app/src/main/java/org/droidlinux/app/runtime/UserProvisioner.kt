@@ -234,14 +234,34 @@ object UserProvisioner {
         )
 
         val sudoersDir = File(rootDir, "etc/sudoers.d").apply { mkdirs() }
+        runCatching { Os.chmod(sudoersDir.path, 0b111_101_000) } // 0750
         val sudoersFile = File(sudoersDir, "10-droidlinux")
         val rule = if (requirePassword) {
             "$username ALL=(ALL:ALL) ALL\n"
         } else {
             "$username ALL=(ALL:ALL) NOPASSWD: ALL\n"
         }
-        sudoersFile.writeText("# Managed by DroidLinux\n$rule", Charsets.UTF_8)
-        runCatching { Os.chmod(sudoersFile.path, 0b100_100_000) } // 0440
+        // Replace atomically via a staged temp file so updating an existing 0440 read-only
+        // sudoers file as a non-root Android app UID never throws EACCES.
+        val staged = File(sudoersDir, ".10-droidlinux.tmp")
+        staged.writeText("# Managed by DroidLinux\n$rule", Charsets.UTF_8)
+        runCatching { Os.chmod(staged.path, 0b100_100_000) } // 0440
+        if (!staged.renameTo(sudoersFile)) {
+            runCatching { Os.chmod(sudoersFile.path, 0b110_100_000) }
+            sudoersFile.delete()
+            if (!staged.renameTo(sudoersFile)) {
+                staged.delete()
+                throw java.io.IOException("Failed to update ${sudoersFile.path}")
+            }
+        }
+
+        // Clear cached sudo timestamps when re-enabling password prompts so the change
+        // takes effect immediately on the very next sudo invocation.
+        if (requirePassword) {
+            File(rootDir, "run/droidlinux-sudo").listFiles()?.forEach { stamp ->
+                if (stamp.name.endsWith(".stamp")) stamp.delete()
+            }
+        }
     }
 
     /**

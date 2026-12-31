@@ -60,6 +60,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -91,7 +92,9 @@ import org.droidlinux.app.runtime.ThemeMode
 import org.droidlinux.app.settings.SettingsActivity
 import org.droidlinux.app.setup.SetupActivity
 import org.droidlinux.app.ui.DroidLinuxTheme
-import org.droidlinux.app.ui.rememberSafeDevicePadding
+import org.droidlinux.app.ui.ExpandableProcessLogCard
+import org.droidlinux.app.ui.SafeDeviceInsetsDp
+import org.droidlinux.app.ui.rememberSafeDeviceInsets
 
 /**
  * Main DroidLinux Milestone 1 activity:
@@ -116,6 +119,7 @@ class MainSessionActivity : ComponentActivity() {
     private var altArmed by mutableStateOf(false)
     private var assetReport by mutableStateOf<AssetCheckReport?>(null)
     private var localeSyncBanner by mutableStateOf<String?>(null)
+    private val localeSyncLogs = mutableStateListOf<String>()
     private var preparingRuntime by mutableStateOf(false)
 
     @Volatile
@@ -167,6 +171,7 @@ class MainSessionActivity : ComponentActivity() {
                         ctrlArmed = ctrlArmed,
                         altArmed = altArmed,
                         localeSyncBanner = localeSyncBanner,
+                        localeSyncLogs = localeSyncLogs,
                         onSelectTab = { id ->
                             tabManager?.selectTab(id)
                             attachActiveSessionToView()
@@ -282,13 +287,23 @@ class MainSessionActivity : ComponentActivity() {
         if (!SystemEnvironmentSync.needsSync(this, hostConfig)) return
 
         localeSyncInFlight = true
-        localeSyncBanner = "Syncing ${hostConfig.posixLocale} / ${hostConfig.xkbLayout} / ${hostConfig.timezoneId}…"
+        localeSyncLogs.clear()
+        localeSyncBanner = "Syncing ${hostConfig.displayName} (${hostConfig.posixLocale}), keyboard '${hostConfig.xkbLayout}', ${hostConfig.timezoneId}…"
         lifecycleScope.launch {
             try {
                 val res = withContext(Dispatchers.IO) {
-                    SystemEnvironmentSync.syncAndInstall(this@MainSessionActivity, root, hostConfig) { status ->
-                        runOnUiThread { localeSyncBanner = status }
-                    }
+                    SystemEnvironmentSync.syncAndInstall(
+                        context = this@MainSessionActivity,
+                        rootDir = root,
+                        config = hostConfig,
+                        onStatus = { status -> runOnUiThread { localeSyncBanner = status } },
+                        onLogLine = { line ->
+                            runOnUiThread {
+                                if (localeSyncLogs.size >= 500) localeSyncLogs.removeAt(0)
+                                localeSyncLogs.add(line)
+                            }
+                        },
+                    )
                 }
                 localeSyncBanner = res.warning
             } finally {
@@ -405,6 +420,7 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
     ctrlArmed: Boolean,
     altArmed: Boolean,
     localeSyncBanner: String?,
+    localeSyncLogs: List<String>,
     onSelectTab: (Int) -> Unit,
     onNewTab: () -> Unit,
     onCloseTab: (Int) -> Unit,
@@ -415,9 +431,10 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
     onSendEscapeSequence: (String) -> Unit,
     onBindTerminalView: (TerminalView) -> Unit,
 ) {
-    val safePadding = rememberSafeDevicePadding()
+    val safe = rememberSafeDeviceInsets()
     var pendingCloseTab by remember { mutableStateOf<TerminalTab?>(null) }
     var showPhoneTabSheet by remember { mutableStateOf(false) }
+    var showSyncLogsDialog by remember { mutableStateOf(false) }
 
     fun requestCloseTab(tab: TerminalTab) {
         if (tab.isRunning) {
@@ -427,27 +444,26 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
         }
     }
 
-    // Outer background matches the dark terminal surface behind system bars & cutouts,
-    // while ALL interactive elements and PTY cells live strictly inside `safePadding`.
+    // Edge-to-edge layout per Android 15–17 guidelines:
+    //  - Top bar surface extends seamlessly behind the status bar & camera cutout.
+    //  - Terminal canvas matches Termux's native black background seamlessly edge-to-edge.
+    //  - Extra-keys bar surface extends seamlessly behind the navigation gesture handle.
+    //  - Only interactive UI controls and PTY cells are padded by `safe`.
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color(0xFF101318),
+        color = Color.Black,
     ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(safePadding),
-        ) {
-            // Adaptive breakpoint: >= 600dp renders desktop/browser-style tab strip;
-            // < 600dp renders a clean phone top bar with a dedicated Tab Switcher button.
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isLargeScreen = maxWidth >= 600.dp
+            val showingExtraKeys = showExtraKeys && activeTab != null
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // 1. Adaptive Top Bar (strictly inside cutout & rounded-corner safe insets).
+                // 1. Edge-to-Edge Adaptive Top Bar (colored surface fills behind status bar & cutout).
                 if (isLargeScreen) {
                     LargeScreenBrowserTabBar(
                         tabs = tabs,
                         activeTab = activeTab,
+                        safe = safe,
                         onSelectTab = onSelectTab,
                         onNewTab = onNewTab,
                         onRequestCloseTab = ::requestCloseTab,
@@ -458,43 +474,67 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                     PhoneCompactTopBar(
                         activeTab = activeTab,
                         tabCount = tabs.size,
+                        safe = safe,
                         onOpenTabSwitcher = { showPhoneTabSheet = true },
                         onPaste = onPaste,
                         onOpenSettings = onOpenSettings,
                     )
                 }
 
-                // 1b. Non-intrusive locale/language-pack sync banner when Android language changes.
+                // 1b. Non-intrusive locale/language-pack sync banner with tap-to-view live logs.
                 if (!localeSyncBanner.isNullOrBlank()) {
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showSyncLogsDialog = true },
                         color = MaterialTheme.colorScheme.secondaryContainer,
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(
+                                    start = safe.start + 12.dp,
+                                    end = safe.end + 8.dp,
+                                    top = 6.dp,
+                                    bottom = 6.dp,
+                                ),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = localeSyncBanner,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = localeSyncBanner,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { showSyncLogsDialog = true }) {
+                                    Text("Logs")
+                                }
+                            }
                             LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
 
                 // 2. Active PTY TerminalView, preparing indicator, or Session-Ended card.
+                val terminalBottomPad = if (showingExtraKeys) 0.dp else safe.bottom
                 if (activeTab == null && preparingRuntime) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .padding(24.dp),
+                            .padding(
+                                start = safe.start + 24.dp,
+                                end = safe.end + 24.dp,
+                                bottom = terminalBottomPad + 24.dp,
+                                top = 24.dp,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
@@ -514,7 +554,12 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .padding(24.dp),
+                            .padding(
+                                start = safe.start + 24.dp,
+                                end = safe.end + 24.dp,
+                                bottom = terminalBottomPad + 24.dp,
+                                top = 24.dp,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
@@ -550,7 +595,12 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                     AndroidView(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .padding(
+                                start = safe.start,
+                                end = safe.end,
+                                bottom = terminalBottomPad,
+                            ),
                         factory = { ctx ->
                             TerminalView(ctx, null).apply {
                                 // CRITICAL: setTextSize() MUST run before setTypeface() to initialize mRenderer!
@@ -571,11 +621,12 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                     )
                 }
 
-                // 3. Collapsible Extra-Keys Bar above the IME.
-                if (showExtraKeys && activeTab != null) {
+                // 3. Edge-to-Edge Extra-Keys Bar (colored surface extends behind gesture handle).
+                if (showingExtraKeys) {
                     ExtraKeysBar(
                         ctrlArmed = ctrlArmed,
                         altArmed = altArmed,
+                        safe = safe,
                         onToggleCtrl = onToggleCtrl,
                         onToggleAlt = onToggleAlt,
                         onSend = onSendEscapeSequence,
@@ -583,6 +634,23 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                 }
             }
         }
+    }
+
+    if (showSyncLogsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSyncLogsDialog = false },
+            title = { Text("Language & Timezone Sync Logs") },
+            text = {
+                ExpandableProcessLogCard(
+                    lines = localeSyncLogs,
+                    title = "Sync Logs",
+                    initiallyExpanded = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showSyncLogsDialog = false }) { Text("Close") }
+            },
+        )
     }
 
     // Phone Tab Switcher Modal Bottom Sheet (clean mobile browser experience).
@@ -741,6 +809,7 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
 private fun PhoneCompactTopBar(
     activeTab: TerminalTab?,
     tabCount: Int,
+    safe: SafeDeviceInsetsDp,
     onOpenTabSwitcher: () -> Unit,
     onPaste: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -753,7 +822,12 @@ private fun PhoneCompactTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(
+                    start = safe.start + 12.dp,
+                    end = safe.end + 8.dp,
+                    top = safe.top + 6.dp,
+                    bottom = 6.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -823,6 +897,7 @@ private fun PhoneCompactTopBar(
 private fun LargeScreenBrowserTabBar(
     tabs: List<TerminalTab>,
     activeTab: TerminalTab?,
+    safe: SafeDeviceInsetsDp,
     onSelectTab: (Int) -> Unit,
     onNewTab: () -> Unit,
     onRequestCloseTab: (TerminalTab) -> Unit,
@@ -837,7 +912,11 @@ private fun LargeScreenBrowserTabBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 8.dp, top = 6.dp),
+                .padding(
+                    start = safe.start + 10.dp,
+                    end = safe.end + 8.dp,
+                    top = safe.top + 6.dp,
+                ),
             verticalAlignment = Alignment.Bottom,
         ) {
             Row(
@@ -931,6 +1010,7 @@ private fun LargeScreenBrowserTabBar(
 private fun ExtraKeysBar(
     ctrlArmed: Boolean,
     altArmed: Boolean,
+    safe: SafeDeviceInsetsDp,
     onToggleCtrl: () -> Unit,
     onToggleAlt: () -> Unit,
     onSend: (String) -> Unit,
@@ -961,7 +1041,12 @@ private fun ExtraKeysBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+                .padding(
+                    start = safe.start + 6.dp,
+                    end = safe.end + 6.dp,
+                    top = 5.dp,
+                    bottom = safe.bottom + 5.dp,
+                ),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             keys.forEach { (label, action) ->

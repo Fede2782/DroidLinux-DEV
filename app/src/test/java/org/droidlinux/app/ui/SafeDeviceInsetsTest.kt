@@ -17,30 +17,53 @@ class SafeDeviceInsetsTest {
     }
 
     @Test
-    fun takesMaximumOfSafeDrawingAndRoundedCornerClearance() {
-        // Portrait phone with top camera cutout (110px), small nav bar (48px),
-        // zero side safeDrawing, and steep 120px physical display corners.
+    fun computesZeroHorizontalCornerInsetWhenVerticalBarsAlreadyClearCornerArc() {
+        // When top/bottom inset >= radius, the vertical screen edges are straight -> 0px needed.
+        assertEquals(0, SafeDeviceInsets.horizontalCornerClearancePx(100, verticalInsetPx = 100))
+        assertEquals(0, SafeDeviceInsets.horizontalCornerClearancePx(100, verticalInsetPx = 140))
+
+        // Portrait phone with top status bar (110px >= 100px) and nav bar (100px >= 100px):
+        // zero ugly side borders!
+        val portrait = SafeDeviceInsets.computeSafeInsetsPx(
+            safeDrawingLeft = 0,
+            safeDrawingTop = 110,
+            safeDrawingRight = 0,
+            safeDrawingBottom = 100,
+            topLeftRadius = 100,
+            topRightRadius = 100,
+            bottomLeftRadius = 100,
+            bottomRightRadius = 100,
+            extraCornerMarginPx = 4,
+        )
+        assertEquals(0, portrait.left)
+        assertEquals(110, portrait.top)
+        assertEquals(0, portrait.right)
+        assertEquals(100, portrait.bottom)
+    }
+
+    @Test
+    fun computesMinimalChordClearanceWhenBottomBarIsShorterThanCornerRadius() {
+        // Portrait phone with top cutout (110px), shorter gesture bar (64px), and 100px corners.
+        // At y=64 on r=100: x = 100 - sqrt(100^2 - 36^2) = 100 - 93.295 = 6.705 -> ceil = 7 + 2 = 9px.
         val merged = SafeDeviceInsets.computeSafeInsetsPx(
             safeDrawingLeft = 0,
             safeDrawingTop = 110,
             safeDrawingRight = 0,
-            safeDrawingBottom = 48,
-            topLeftRadius = 120,
-            topRightRadius = 120,
-            bottomLeftRadius = 120,
-            bottomRightRadius = 120,
-            extraCornerMarginPx = 4,
+            safeDrawingBottom = 64,
+            topLeftRadius = 100,
+            topRightRadius = 100,
+            bottomLeftRadius = 100,
+            bottomRightRadius = 100,
+            extraCornerMarginPx = 2,
         )
-
-        // Corner clearance = ceil(120 * 0.29289) + 4 = 36 + 4 = 40px
-        assertEquals(40, merged.left)
-        assertEquals(110, merged.top) // cutout > corner clearance
-        assertEquals(40, merged.right)
-        assertEquals(48, merged.bottom) // nav bar > corner clearance
+        assertEquals(9, merged.left)
+        assertEquals(110, merged.top)
+        assertEquals(9, merged.right)
+        assertEquals(64, merged.bottom)
     }
 
     @Test
-    fun respectsLandscapeCameraCutoutOnLeftEdge() {
+    fun respectsLandscapeCameraCutoutOnLeftEdgeAndCornerOnRightEdge() {
         val merged = SafeDeviceInsets.computeSafeInsetsPx(
             safeDrawingLeft = 104,
             safeDrawingTop = 0,
@@ -55,7 +78,7 @@ class SafeDeviceInsetsTest {
 
         assertEquals(104, merged.left)
         assertTrue(merged.top >= 30)
-        assertTrue(merged.right >= 30)
+        assertTrue(merged.right >= 24)
         assertTrue(merged.bottom >= 30)
     }
 

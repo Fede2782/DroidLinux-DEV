@@ -755,3 +755,64 @@ int DDNATV_NSS_SYM(getpwnam_r)(const char *name, struct passwd *pwd, char *buf, 
     if (result) *result = NULL;
     return (err == ERANGE) ? ERANGE : 0;
 }
+
+#ifndef DDNATV_HOST_TEST
+// ---------------------------------------------------------------------------
+// GNU gettext localization bridge for Native Userland:
+// glibc's internal _nl_load_domain() opens .mo message catalogs via internal
+// __open_nocancel() using the dirname registered with bindtextdomain() (default
+// "/usr/share/locale"), which bypasses LD_PRELOAD open() hooks and fails on
+// Android's host filesystem. Rewriting dirname into $DDNATV_ROOT here makes
+// localized Ubuntu packages (apt, dpkg, coreutils, bash, nano, etc.) render
+// natively in the user's configured language without PRoot.
+// ---------------------------------------------------------------------------
+char *bindtextdomain(const char *domainname, const char *dirname) {
+    static char *(*orig_bindtextdomain)(const char *, const char *) = NULL;
+    if (!orig_bindtextdomain) {
+        orig_bindtextdomain = (char *(*)(const char *, const char *))dlsym(RTLD_NEXT, "bindtextdomain");
+    }
+    if (!orig_bindtextdomain) return NULL;
+    if (dirname && dirname[0] == '/') {
+        init_ddnatv_hook();
+        if (g_ddnatv_root[0] != '\0' && strncmp(dirname, g_ddnatv_root, strlen(g_ddnatv_root)) != 0) {
+            char mapped[PATH_MAX];
+            const char *host_dir = rewrite_path(dirname, mapped, sizeof(mapped));
+            if (host_dir && host_dir[0] != '\0') {
+                return orig_bindtextdomain(domainname, host_dir);
+            }
+        }
+    }
+    return orig_bindtextdomain(domainname, dirname);
+}
+
+char *textdomain(const char *domainname) {
+    static char *(*orig_textdomain)(const char *) = NULL;
+    static char *(*orig_bindtextdomain)(const char *, const char *) = NULL;
+    if (!orig_textdomain) {
+        orig_textdomain = (char *(*)(const char *))dlsym(RTLD_NEXT, "textdomain");
+    }
+    if (!orig_bindtextdomain) {
+        orig_bindtextdomain = (char *(*)(const char *, const char *))dlsym(RTLD_NEXT, "bindtextdomain");
+    }
+    if (!orig_textdomain) return NULL;
+    char *res = orig_textdomain(domainname);
+    if (domainname && domainname[0] != '\0' && orig_bindtextdomain) {
+        init_ddnatv_hook();
+        if (g_ddnatv_root[0] != '\0') {
+            char mapped[PATH_MAX];
+            const char *host_dir = rewrite_path("/usr/share/locale", mapped, sizeof(mapped));
+            if (host_dir && host_dir[0] != '\0') {
+                const char *cur = orig_bindtextdomain(domainname, NULL);
+                if (cur && strcmp(cur, "/usr/share/locale") == 0) {
+                    orig_bindtextdomain(domainname, host_dir);
+                }
+                const char *libc_cur = orig_bindtextdomain("libc", NULL);
+                if (libc_cur && strcmp(libc_cur, "/usr/share/locale") == 0) {
+                    orig_bindtextdomain("libc", host_dir);
+                }
+            }
+        }
+    }
+    return res;
+}
+#endif /* !DDNATV_HOST_TEST */

@@ -61,9 +61,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,13 +94,15 @@ import org.droidlinux.app.runtime.SystemEnvironmentSync
 import org.droidlinux.app.runtime.ThemeMode
 import org.droidlinux.app.runtime.UbuntuProManager
 import org.droidlinux.app.runtime.UserProvisioner
+import org.droidlinux.app.terminal.MainSessionActivity
 import org.droidlinux.app.ui.DroidLinuxTheme
+import org.droidlinux.app.ui.ExpandableProcessLogCard
 import org.droidlinux.app.ui.ExpressiveSectionHeader
 import org.droidlinux.app.ui.ExpressiveSegmentedGroup
 import org.droidlinux.app.ui.ExpressiveSettingItem
 import org.droidlinux.app.ui.ExpressiveStatusBanner
 import org.droidlinux.app.ui.ExpressiveSwitchItem
-import org.droidlinux.app.ui.rememberSafeDevicePadding
+import org.droidlinux.app.ui.rememberSafeDeviceInsets
 import kotlin.math.roundToInt
 
 /**
@@ -147,7 +149,7 @@ private fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val safePadding = rememberSafeDevicePadding()
+    val safe = rememberSafeDeviceInsets()
     val rootDir = remember { LinuxRuntime.rootDir(context) }
 
     var assetReport by remember { mutableStateOf(AssetIntegrityChecker.check(context, rootDir)) }
@@ -157,7 +159,9 @@ private fun SettingsScreen(
     val fullName = remember { DroidLinuxPrefs.fullName(context) }
     val username = remember { DroidLinuxPrefs.username(context) }
     var sudoRequirePassword by remember { mutableStateOf(DroidLinuxPrefs.sudoRequirePassword(context)) }
-    var engine by remember { mutableStateOf(DroidLinuxPrefs.executionEngine(context)) }
+    val initialEngine = remember { DroidLinuxPrefs.executionEngine(context) }
+    var engine by remember { mutableStateOf(initialEngine) }
+    var engineRestartPending by remember { mutableStateOf(false) }
     var fontSizeSp by remember { mutableIntStateOf(DroidLinuxPrefs.terminalFontSizeSp(context)) }
     var showExtraKeys by remember { mutableStateOf(DroidLinuxPrefs.showExtraKeys(context)) }
 
@@ -165,9 +169,50 @@ private fun SettingsScreen(
     var proBusy by remember { mutableStateOf(false) }
 
     var localeConfig by remember { mutableStateOf(SystemEnvironmentSync.resolveHostConfig(context)) }
+    var installedLangPackages by remember { mutableStateOf(DroidLinuxPrefs.installedLanguagePackages(context)) }
     var localeSyncBusy by remember { mutableStateOf(false) }
     var localeSyncNote by remember { mutableStateOf<String?>(null) }
+    val localeSyncLogs = remember { mutableStateListOf<String>() }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
+
+    fun appendLocaleLog(line: String) {
+        scope.launch(Dispatchers.Main) {
+            if (localeSyncLogs.size >= 500) localeSyncLogs.removeAt(0)
+            localeSyncLogs.add(line)
+        }
+    }
+
+    fun launchLocaleSync(targetConfig: org.droidlinux.app.runtime.LinuxLocaleConfig) {
+        if (localeSyncBusy || !rootfsReady) return
+        localeSyncBusy = true
+        localeSyncLogs.clear()
+        localeSyncNote = "Syncing ${targetConfig.displayName} (${targetConfig.posixLocale}), keyboard '${targetConfig.xkbLayout}', ${targetConfig.timezoneId}…"
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                SystemEnvironmentSync.syncAndInstall(
+                    context = context,
+                    rootDir = rootDir,
+                    config = targetConfig,
+                    onStatus = { status ->
+                        scope.launch(Dispatchers.Main) { localeSyncNote = status }
+                    },
+                    onLogLine = { line -> appendLocaleLog(line) },
+                )
+            }
+            localeSyncBusy = false
+            installedLangPackages = DroidLinuxPrefs.installedLanguagePackages(context)
+            localeSyncNote = res.warning ?: res.message
+            feedbackMessage = res.message
+        }
+    }
+
+    fun restartSessionActivity() {
+        val intent = Intent(context, MainSessionActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        context.startActivity(intent)
+        onBack()
+    }
 
     // Re-read Android per-app language, keyboard, and timezone whenever Settings resumes
     // (for example, immediately after returning from Android's per-app Language picker).
@@ -177,19 +222,9 @@ private fun SettingsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 val updated = SystemEnvironmentSync.resolveHostConfig(context)
                 localeConfig = updated
+                installedLangPackages = DroidLinuxPrefs.installedLanguagePackages(context)
                 if (rootfsReady && !localeSyncBusy && SystemEnvironmentSync.needsSync(context, updated)) {
-                    localeSyncBusy = true
-                    localeSyncNote = "Detected language/timezone change; syncing…"
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            SystemEnvironmentSync.syncAndInstall(context, rootDir, updated) { status ->
-                                localeSyncNote = status
-                            }
-                        }
-                        localeSyncBusy = false
-                        localeSyncNote = res.warning ?: res.message
-                        feedbackMessage = res.message
-                    }
+                    launchLocaleSync(updated)
                 }
             }
         }
@@ -197,26 +232,31 @@ private fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var pendingSudoPolicyChange by remember { mutableStateOf<Boolean?>(null) }
+    var pendingEngineRestartDialog by remember { mutableStateOf<ExecutionEngine?>(null) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showAttachProDialog by remember { mutableStateOf(false) }
     var showDetachProDialog by remember { mutableStateOf(false) }
     var legalDialogTitle by remember { mutableStateOf<String?>(null) }
     var legalDialogBody by remember { mutableStateOf("") }
 
+    // Edge-to-edge layout: Material 3 surface fills behind status & nav bars with zero borders,
+    // while top bar and scrollable items respect safe cutout & rounded-corner insets.
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(safePadding),
-        ) {
-            // Top bar strictly below safe insets (never overlaps cutouts or rounded corners).
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top bar surface blends seamlessly into the status bar area.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(
+                        start = safe.start + 8.dp,
+                        end = safe.end + 8.dp,
+                        top = safe.top + 8.dp,
+                        bottom = 8.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
@@ -233,7 +273,12 @@ private fun SettingsScreen(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(
+                        start = safe.start + 16.dp,
+                        end = safe.end + 16.dp,
+                        top = 4.dp,
+                        bottom = safe.bottom + 24.dp,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (feedbackMessage != null) {
@@ -266,17 +311,8 @@ private fun SettingsScreen(
                         checked = sudoRequirePassword,
                         enabled = rootfsReady,
                         showDivider = true,
-                        onCheckedChange = { requirePw ->
-                            sudoRequirePassword = requirePw
-                            DroidLinuxPrefs.setSudoRequirePassword(context, requirePw)
-                            if (rootfsReady) {
-                                UserProvisioner.updateSudoPolicy(rootDir, username, requirePw)
-                                feedbackMessage = if (requirePw) {
-                                    "sudo now requires your password."
-                                } else {
-                                    "sudo password requirement disabled."
-                                }
-                            }
+                        onCheckedChange = { requested ->
+                            pendingSudoPolicyChange = requested
                         },
                     )
                     ExpressiveSettingItem(
@@ -323,8 +359,12 @@ private fun SettingsScreen(
                             SegmentedButton(
                                 selected = engine == ExecutionEngine.NATIVE,
                                 onClick = {
-                                    engine = ExecutionEngine.NATIVE
-                                    DroidLinuxPrefs.setExecutionEngine(context, ExecutionEngine.NATIVE)
+                                    if (engine != ExecutionEngine.NATIVE) {
+                                        engine = ExecutionEngine.NATIVE
+                                        DroidLinuxPrefs.setExecutionEngine(context, ExecutionEngine.NATIVE)
+                                        engineRestartPending = (engine != initialEngine)
+                                        if (rootfsReady) pendingEngineRestartDialog = ExecutionEngine.NATIVE
+                                    }
                                 },
                                 shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                                 label = { Text("Native Userland") },
@@ -333,12 +373,35 @@ private fun SettingsScreen(
                                 selected = engine == ExecutionEngine.PROOT,
                                 enabled = prootAvailable,
                                 onClick = {
-                                    engine = ExecutionEngine.PROOT
-                                    DroidLinuxPrefs.setExecutionEngine(context, ExecutionEngine.PROOT)
+                                    if (engine != ExecutionEngine.PROOT) {
+                                        engine = ExecutionEngine.PROOT
+                                        DroidLinuxPrefs.setExecutionEngine(context, ExecutionEngine.PROOT)
+                                        engineRestartPending = (engine != initialEngine)
+                                        if (rootfsReady) pendingEngineRestartDialog = ExecutionEngine.PROOT
+                                    }
                                 },
                                 shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                                 label = { Text("PRoot Fallback") },
                             )
+                        }
+
+                        if (engineRestartPending && rootfsReady) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Restart DroidLinux to apply the new execution engine to active tabs.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                FilledTonalButton(onClick = { restartSessionActivity() }) {
+                                    Text("Restart")
+                                }
+                            }
                         }
                     }
                 }
@@ -442,11 +505,15 @@ private fun SettingsScreen(
                             runCatching { context.startActivity(intent) }
                         },
                     )
+                    val resolvedPackagesText = when {
+                        installedLangPackages.isNotEmpty() -> installedLangPackages.joinToString(", ")
+                        else -> localeConfig.languagePackPackages.joinToString(", ") + " (pending sync)"
+                    }
                     ExpressiveSettingItem(
                         title = "Synced Linux Environment",
                         subtitle = buildString {
-                            append("Locale: ").append(localeConfig.posixLocale)
-                            append(" (check-language-support -l ").append(localeConfig.checkLanguageSupportCode).append(")\n")
+                            append("Locale: ").append(localeConfig.posixLocale).append('\n')
+                            append("Language packages: ").append(resolvedPackagesText).append('\n')
                             append("Keyboard: ").append(localeConfig.xkbLayout)
                             if (localeConfig.xkbVariant.isNotEmpty()) append(" (").append(localeConfig.xkbVariant).append(")")
                             append(" • Timezone: ").append(localeConfig.timezoneId)
@@ -460,29 +527,27 @@ private fun SettingsScreen(
                     ExpressiveSettingItem(
                         title = "Install Language Pack & Sync Now",
                         subtitle = if (rootfsReady) {
-                            "Installs packages via check-language-support and updates locale, keyboard, and tzdata"
+                            "Installs Ubuntu language packages and updates locale, keyboard, and tzdata"
                         } else {
                             "Complete Setup first"
                         },
                         leadingIcon = Icons.Rounded.Refresh,
                         enabled = rootfsReady && !localeSyncBusy,
+                        showDivider = localeSyncBusy || localeSyncLogs.isNotEmpty(),
                         onClick = {
-                            localeSyncBusy = true
                             val current = SystemEnvironmentSync.resolveHostConfig(context)
                             localeConfig = current
-                            localeSyncNote = "Starting language, keyboard & tzdata sync…"
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    SystemEnvironmentSync.syncAndInstall(context, rootDir, current) { status ->
-                                        localeSyncNote = status
-                                    }
-                                }
-                                localeSyncBusy = false
-                                localeSyncNote = res.warning ?: res.message
-                                feedbackMessage = res.message
-                            }
+                            launchLocaleSync(current)
                         },
                     )
+                    if (localeSyncBusy || localeSyncLogs.isNotEmpty()) {
+                        ExpandableProcessLogCard(
+                            lines = localeSyncLogs,
+                            title = "Sync Logs",
+                            initiallyExpanded = false,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
                 }
 
                 // =====================================================================
@@ -620,6 +685,68 @@ private fun SettingsScreen(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    if (pendingSudoPolicyChange != null) {
+        val nextRequirePw = pendingSudoPolicyChange!!
+        AlertDialog(
+            onDismissRequest = { pendingSudoPolicyChange = null },
+            title = {
+                Text(if (nextRequirePw) "Require Password for sudo?" else "Disable sudo Password Prompt?")
+            },
+            text = {
+                Text(
+                    if (nextRequirePw) {
+                        "This updates /etc/droidlinux/sudo-policy and clears any cached sudo timestamps so sudo asks for your Linux password again. Active terminal tabs stay open."
+                    } else {
+                        "This enables passwordless sudo (NOPASSWD) for '$username' in /etc/droidlinux/sudo-policy. Active terminal tabs stay open."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingSudoPolicyChange = null
+                        sudoRequirePassword = nextRequirePw
+                        DroidLinuxPrefs.setSudoRequirePassword(context, nextRequirePw)
+                        if (rootfsReady) {
+                            UserProvisioner.updateSudoPolicy(rootDir, username, nextRequirePw)
+                            feedbackMessage = if (nextRequirePw) {
+                                "sudo now requires your password."
+                            } else {
+                                "sudo password requirement disabled."
+                            }
+                        }
+                    },
+                ) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSudoPolicyChange = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (pendingEngineRestartDialog != null) {
+        val chosen = pendingEngineRestartDialog!!
+        val label = if (chosen == ExecutionEngine.NATIVE) "Native Userland" else "PRoot Fallback"
+        AlertDialog(
+            onDismissRequest = { pendingEngineRestartDialog = null },
+            title = { Text("Restart Required") },
+            text = {
+                Text("Execution Engine was changed to $label. Restart DroidLinux now so your terminal session runs with $label (open tabs will be restarted), or apply it next time you open the app.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingEngineRestartDialog = null
+                        restartSessionActivity()
+                    },
+                ) { Text("Restart Now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingEngineRestartDialog = null }) { Text("Later") }
+            },
+        )
     }
 
     if (showChangePasswordDialog) {

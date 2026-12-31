@@ -15,9 +15,13 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 OVERLAY_DIR="${1:?overlay directory path inside chroot}"
 
-# 1. Stage APT policy and diversion files before running apt-get.
+# 1. Stage APT policy and diversion files before running apt-get, and re-enable
+#    .mo translation catalogs (ubuntu-base ships dpkg excludes that strip /usr/share/locale/*.mo).
 install -D -m 0644 "${OVERLAY_DIR}/etc/apt/apt.conf.d/50droidlinux" /etc/apt/apt.conf.d/50droidlinux
 install -D -m 0644 "${OVERLAY_DIR}/etc/apt/preferences.d/droidlinux" /etc/apt/preferences.d/droidlinux
+if [[ -f /etc/dpkg/dpkg.cfg.d/excludes ]]; then
+    sed -i -e '/^# Drop all translations$/d' -e '\#^path-exclude=/usr/share/locale/#d' /etc/dpkg/dpkg.cfg.d/excludes
+fi
 
 # 2. Refresh package lists and upgrade base packages.
 apt-get update
@@ -63,9 +67,11 @@ apt-get install -y \
     xz-utils \
     zstd
 
-# 4. Generate UTF-8 locale cleanly.
+# 4. Generate unpacked UTF-8 locale directories (--no-archive) so BOTH Native Userland
+#    (glibc LOCPATH=$DDNATV_ROOT/usr/lib/locale) and PRoot load locales cleanly with zero warnings.
 sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
-locale-gen en_US.UTF-8
+rm -f /usr/lib/locale/locale-archive
+locale-gen --no-archive en_US.UTF-8
 update-locale LANG=en_US.UTF-8
 
 # 5. Install DroidLinux policy directory and elevation wrappers.

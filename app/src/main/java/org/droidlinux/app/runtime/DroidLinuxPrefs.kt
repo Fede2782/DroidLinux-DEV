@@ -55,6 +55,7 @@ object DroidLinuxPrefs {
     private const val KEY_PRO_EXPIRES = "ubuntu_pro_expires"
     private const val KEY_SYNCED_LOCALE = "synced_locale_tag"
     private const val KEY_SYNCED_LOCALE_PACK_TAG = "synced_locale_pack_tag"
+    private const val KEY_SYNCED_LOCALE_PACKAGES = "synced_locale_packages"
     private const val KEY_SYNCED_KEYBOARD = "synced_keyboard_spec"
     private const val KEY_SYNCED_TIMEZONE = "synced_timezone_id"
 
@@ -145,6 +146,13 @@ object DroidLinuxPrefs {
     fun languagePackInstalledForTag(context: Context): String? =
         prefs(context).getString(KEY_SYNCED_LOCALE_PACK_TAG, null)?.ifBlank { null }
 
+    fun installedLanguagePackages(context: Context): List<String> =
+        prefs(context).getString(KEY_SYNCED_LOCALE_PACKAGES, "")
+            .orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
     fun lastSyncedKeyboardLayout(context: Context): String? =
         prefs(context).getString(KEY_SYNCED_KEYBOARD, null)?.ifBlank { null }
 
@@ -157,6 +165,7 @@ object DroidLinuxPrefs {
         keyboardSpec: String,
         timezoneId: String,
         languagePackInstalled: Boolean,
+        installedPackages: List<String> = emptyList(),
     ) {
         prefs(context).edit()
             .putString(KEY_SYNCED_LOCALE, localeTag)
@@ -165,6 +174,9 @@ object DroidLinuxPrefs {
             .apply {
                 if (languagePackInstalled) {
                     putString(KEY_SYNCED_LOCALE_PACK_TAG, localeTag)
+                    if (installedPackages.isNotEmpty()) {
+                        putString(KEY_SYNCED_LOCALE_PACKAGES, installedPackages.joinToString(","))
+                    }
                 }
             }
             .apply()

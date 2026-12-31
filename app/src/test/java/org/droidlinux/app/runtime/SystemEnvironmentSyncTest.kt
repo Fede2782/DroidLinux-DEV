@@ -74,6 +74,29 @@ class SystemEnvironmentSyncTest {
         assertTrue(cmd.contains("check-language-support -l en "))
         assertFalse(cmd.contains("rm -rf"))
         assertFalse(cmd.contains("bad;pkg"))
+
+        val parsed = SystemEnvironmentSync.parseResolvedLanguagePackages(
+            stdout = "Reading package lists...\nDL_LANG_PKGS:language-pack-fr language-pack-fr-base hunspell-fr\nSetting up...",
+            fallback = listOf("language-pack-fr"),
+        )
+        assertEquals(listOf("language-pack-fr", "language-pack-fr-base", "hunspell-fr"), parsed)
+    }
+
+    @Test
+    fun removesDpkgLocaleTranslationExcludesOnOfflineSync() {
+        val root = Files.createTempDirectory("dl-dpkg-excl").toFile()
+        try {
+            val excludes = File(root, "etc/dpkg/dpkg.cfg.d/excludes").apply { parentFile?.mkdirs() }
+            excludes.writeText(
+                "# Drop all translations\npath-exclude=/usr/share/locale/*/LC_MESSAGES/*.mo\npath-exclude=/usr/share/man/*\n",
+            )
+            SystemEnvironmentSync.applyOfflineFiles(root, SystemEnvironmentSync.mapToLinuxConfig("fr-FR"))
+            val updated = excludes.readText()
+            assertFalse(updated.contains("path-exclude=/usr/share/locale/"))
+            assertTrue(updated.contains("path-exclude=/usr/share/man/*"))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

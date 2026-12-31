@@ -48,6 +48,7 @@ data class EnvironmentSyncResult(
     val offlineFilesApplied: Boolean,
     val languagePackInstalled: Boolean,
     val tzdataConfigured: Boolean,
+    val installedPackages: List<String> = emptyList(),
     val message: String,
     val warning: String? = null,
 )
@@ -320,6 +321,18 @@ object SystemEnvironmentSync {
             },
             Charsets.UTF_8,
         )
+
+        // 6. Ensure dpkg does not strip .mo translations on Ubuntu base images.
+        val dpkgExcludes = File(etcDir, "dpkg/dpkg.cfg.d/excludes")
+        if (dpkgExcludes.isFile) {
+            val original = dpkgExcludes.readLines(Charsets.UTF_8)
+            val filtered = original.filterNot { line ->
+                line.trim() == "# Drop all translations" || line.trim().startsWith("path-exclude=/usr/share/locale/")
+            }
+            if (filtered.size != original.size) {
+                dpkgExcludes.writeText(filtered.joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+            }
+        }
     }
 
     /**
@@ -339,8 +352,8 @@ object SystemEnvironmentSync {
 
     /**
      * Builds the non-interactive shell command that ensures `language-selector-common` is
-     * installed and installs all recommended language packages returned by Ubuntu's
-     * `check-language-support -l <code>` tool.
+     * installed, prints the resolved package list (prefixed with `DL_LANG_PKGS:`), and installs
+     * all recommended language packages returned by Ubuntu's `check-language-support -l <code>`.
      */
     internal fun buildLanguageInstallCommand(config: LinuxLocaleConfig): String {
         val code = config.checkLanguageSupportCode.takeIf { CHECK_LANG_CODE_REGEX.matches(it) } ?: "en"
@@ -349,35 +362,79 @@ object SystemEnvironmentSync {
             .joinToString(" ")
         return buildString {
             append("export DEBIAN_FRONTEND=noninteractive; ")
-            append("apt-get update -qq && ")
+            append("apt-get update && ")
             append("if ! command -v check-language-support >/dev/null 2>&1; then ")
             append("apt-get install -y --no-install-recommends language-selector-common; fi && ")
             append("pkgs=\$(check-language-support -l ").append(code).append(" 2>/dev/null || true); ")
+            append("if [ -z \"\$pkgs\" ]; then pkgs=\"").append(fallback).append("\"; fi; ")
+            append("echo \"DL_LANG_PKGS:\$pkgs\"; ")
             append("if [ -n \"\$pkgs\" ]; then ")
-            append("apt-get install -y --no-install-recommends \$pkgs; ")
-            append("elif [ -n \"").append(fallback).append("\" ]; then ")
-            append("apt-get install -y --no-install-recommends ").append(fallback).append("; fi")
+            append("apt-get install -y --no-install-recommends \$pkgs; fi")
         }
+    }
+
+    /** Parses the `DL_LANG_PKGS:` marker emitted by [buildLanguageInstallCommand]. */
+    internal fun parseResolvedLanguagePackages(stdout: String, fallback: List<String>): List<String> {
+        val markerLine = stdout.lineSequence()
+            .firstOrNull { it.startsWith("DL_LANG_PKGS:") }
+            ?.removePrefix("DL_LANG_PKGS:")
+            ?.trim()
+            .orEmpty()
+        val parsed = markerLine.split(Regex("\\s+")).filter { it.isNotEmpty() }.distinct()
+        return parsed.ifEmpty { fallback }
+    }
+
+    /**
+     * Mirrors Ubuntu's `/usr/share/locale-langpack/<loc>/LC_MESSAGES/` `.mo` files into
+     * `/usr/share/locale/<loc>/LC_MESSAGES/` using relative symlinks (without overwriting
+     * existing catalogs) so GNU gettext finds all language-pack translations cleanly under
+     * Native Userland's `bindtextdomain()` bridge as well as PRoot.
+     */
+    internal fun linkLangpackCatalogs(rootDir: File): Int {
+        val langpackRoot = File(rootDir, "usr/share/locale-langpack")
+        val localeRoot = File(rootDir, "usr/share/locale")
+        if (!langpackRoot.isDirectory) return 0
+
+        var linked = 0
+        langpackRoot.listFiles()?.filter { it.isDirectory }?.forEach { locDir ->
+            val srcMessages = File(locDir, "LC_MESSAGES")
+            if (!srcMessages.isDirectory) return@forEach
+            val dstMessages = File(localeRoot, "${locDir.name}/LC_MESSAGES").apply { mkdirs() }
+            srcMessages.listFiles()?.filter { it.isFile && it.name.endsWith(".mo") }?.forEach { mo ->
+                val target = File(dstMessages, mo.name)
+                if (!target.exists() && !isSymlink(target)) {
+                    val rel = dstMessages.toPath().relativize(mo.toPath()).toString()
+                    if (runCatching { Os.symlink(rel, target.path); true }.getOrDefault(false)) {
+                        linked++
+                    }
+                }
+            }
+        }
+        return linked
     }
 
     /**
      * Full sync flow:
-     *  1. Writes `/etc/default/locale`, `/etc/default/keyboard`, `/etc/timezone`, `/etc/localtime`.
+     *  1. Writes `/etc/default/locale`, `/etc/default/keyboard`, `/etc/timezone`, `/etc/localtime`,
+     *     and ensures `/etc/dpkg/dpkg.cfg.d/excludes` does not strip `.mo` translations.
      *  2. Ensures `language-selector-common` is installed and installs all packages reported by
-     *     `check-language-support -l <code>` via APT (elevated via [RootSpawner]).
-     *  3. Runs `locale-gen`, `update-locale`, and `dpkg-reconfigure -f noninteractive tzdata`.
-     *  4. Records synced state in [DroidLinuxPrefs].
+     *     Ubuntu's language support selector via APT (elevated via [RootSpawner]).
+     *  3. Generates unpacked POSIX UTF-8 locale directories (`locale-gen --no-archive`) so BOTH
+     *     Native Userland (`LOCPATH`) and PRoot load the locale cleanly, links langpack `.mo`
+     *     catalogs into `/usr/share/locale`, and reconfigures `tzdata`.
+     *  4. Records synced state and actual installed package names in [DroidLinuxPrefs].
      *
-     * Must be invoked on a background thread. Fails gracefully when offline (offline files
-     * remain applied and a clear non-fatal warning is returned).
+     * Must be invoked on a background thread. Streams real-time command output to [onLogLine].
      */
     fun syncAndInstall(
         context: Context,
         rootDir: File,
         config: LinuxLocaleConfig = resolveHostConfig(context),
         onStatus: (String) -> Unit = {},
+        onLogLine: (String) -> Unit = {},
     ): EnvironmentSyncResult {
         onStatus("Applying locale (${config.posixLocale}), keyboard (${config.xkbLayout}), and timezone (${config.timezoneId})…")
+        onLogLine("==> Applying offline locale (${config.posixLocale}), keyboard (${config.xkbLayout}), timezone (${config.timezoneId})")
         applyOfflineFiles(rootDir, config)
 
         if (!LinuxRuntime.isInstalled(context)) {
@@ -390,49 +447,82 @@ object SystemEnvironmentSync {
             )
         }
 
-        // Install language packages via Ubuntu's check-language-support tool (language-selector-common).
+        // Ensure Android-backed DNS services are active before running APT (critical for Native Userland).
+        LinuxNetworkLinkComponent(context, rootDir).publishNow()
+
+        // Install language packages via Ubuntu's language support tool (language-selector-common).
         var packOk = false
         var warning: String? = null
+        var resolvedPackages: List<String> = DroidLinuxPrefs.installedLanguagePackages(context)
+            .ifEmpty { config.languagePackPackages }
         val alreadySyncedSameTag = DroidLinuxPrefs.languagePackInstalledForTag(context) == config.bcp47Tag &&
             isDpkgPackageInstalled(rootDir, "language-selector-common") &&
             config.languagePackPackages.all { isDpkgPackageInstalled(rootDir, it) }
 
         if (alreadySyncedSameTag) {
             packOk = true
+            onLogLine("==> Language packages already installed: ${resolvedPackages.joinToString(", ")}")
         } else {
-            onStatus("Installing Ubuntu language packages (check-language-support -l ${config.checkLanguageSupportCode})…")
+            onStatus("Installing Ubuntu language packages for ${config.displayName}…")
+            onLogLine("==> Resolving and installing Ubuntu language packages for ${config.displayName} (${config.bcp47Tag})")
             val installScript = buildLanguageInstallCommand(config)
             val aptRes = RootSpawner.runElevated(
                 context = context,
                 guestArgv = listOf("/bin/bash", "-c", installScript),
                 timeoutSeconds = 300L,
+                onOutputLine = { line ->
+                    if (!line.startsWith("DL_LANG_PKGS:")) {
+                        onLogLine(line)
+                    } else {
+                        val pkgs = line.removePrefix("DL_LANG_PKGS:").trim()
+                        if (pkgs.isNotEmpty()) {
+                            onLogLine("==> Selected packages: $pkgs")
+                            onStatus("Installing language packages: $pkgs…")
+                        }
+                    }
+                },
             )
             if (aptRes.exitCode == 0) {
                 packOk = true
+                resolvedPackages = parseResolvedLanguagePackages(aptRes.stdout, config.languagePackPackages)
                 // Relink symlinks & refresh RUNPATHs for newly installed packages.
                 NativeGuest.prepare(rootDir)
             } else {
                 Log.w(TAG, "Language pack install failed (exit=${aptRes.exitCode}): ${aptRes.stderr}")
-                warning = "Could not install language packages for '${config.checkLanguageSupportCode}' (offline or APT error). Local config applied; will retry when online."
+                onLogLine("!! Language package install exited with code ${aptRes.exitCode}")
+                warning = "Could not install language packages for ${config.displayName} (offline or APT error). Local config applied; will retry when online."
             }
         }
 
-        // Generate the POSIX UTF-8 locale and reconfigure tzdata non-interactively.
-        onStatus("Generating locale ${config.posixLocale} and applying tzdata (${config.timezoneId})…")
+        // Link Ubuntu language-pack .mo catalogs into /usr/share/locale/ for Native Userland gettext.
+        val linkedMo = linkLangpackCatalogs(rootDir)
+        if (linkedMo > 0) {
+            onLogLine("==> Linked $linkedMo translation catalogs into /usr/share/locale")
+        }
+
+        // Generate unpacked POSIX UTF-8 locale directories (--no-archive) so Native Userland's
+        // LOCPATH and PRoot both load the locale cleanly, and reconfigure tzdata.
+        onStatus("Generating locale ${config.posixLocale} and configuring tzdata (${config.timezoneId})…")
+        onLogLine("==> Generating unpacked UTF-8 locales (--no-archive) and reconfiguring tzdata (${config.timezoneId})")
         val configureScript = buildString {
             append("export DEBIAN_FRONTEND=noninteractive; ")
-            append("locale-gen ").append(config.posixLocale).append(" en_US.UTF-8 >/dev/null 2>&1 || true; ")
+            append("rm -f /usr/lib/locale/locale-archive; ")
+            append("locale-gen --no-archive ").append(config.posixLocale).append(" en_US.UTF-8 && ")
             append("update-locale LANG=").append(config.posixLocale)
-            append(" LANGUAGE=").append(config.languageEnv).append(" >/dev/null 2>&1 || true; ")
-            append("ln -snf /usr/share/zoneinfo/").append(config.timezoneId).append(" /etc/localtime 2>/dev/null || true; ")
-            append("dpkg-reconfigure -f noninteractive tzdata >/dev/null 2>&1 || true")
+            append(" LANGUAGE=").append(config.languageEnv).append(" && ")
+            append("ln -snf /usr/share/zoneinfo/").append(config.timezoneId).append(" /etc/localtime && ")
+            append("dpkg-reconfigure -f noninteractive tzdata")
         }
         val cfgRes = RootSpawner.runElevated(
             context = context,
             guestArgv = listOf("/bin/bash", "-c", configureScript),
             timeoutSeconds = 120L,
+            onOutputLine = onLogLine,
         )
         val tzOk = cfgRes.exitCode == 0
+        if (!tzOk) {
+            onLogLine("!! Locale / tzdata configuration exited with code ${cfgRes.exitCode}")
+        }
 
         DroidLinuxPrefs.saveSyncedEnvironment(
             context = context,
@@ -440,19 +530,22 @@ object SystemEnvironmentSync {
             keyboardSpec = "${config.xkbLayout}:${config.xkbVariant}",
             timezoneId = config.timezoneId,
             languagePackInstalled = packOk,
+            installedPackages = if (packOk) resolvedPackages else emptyList(),
         )
 
         val summary = if (packOk) {
             "Synced ${config.posixLocale}, keyboard '${config.xkbLayout}', and timezone ${config.timezoneId}."
         } else {
-            "Configured locale '${config.posixLocale}', keyboard '${config.xkbLayout}', and timezone ${config.timezoneId} (language pack pending network)."
+            "Configured locale '${config.posixLocale}', keyboard '${config.xkbLayout}', and timezone ${config.timezoneId} (language packages pending network)."
         }
+        onLogLine("==> Done: $summary")
 
         return EnvironmentSyncResult(
             config = config,
             offlineFilesApplied = true,
             languagePackInstalled = packOk,
             tzdataConfigured = tzOk,
+            installedPackages = if (packOk) resolvedPackages else emptyList(),
             message = summary,
             warning = warning,
         )

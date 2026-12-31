@@ -119,7 +119,11 @@ object UbuntuProManager {
      * Attaches Ubuntu Pro non-interactively, enabling ONLY `esm-infra` and `esm-apps`,
      * shreds the temporary YAML file immediately, and returns the verified [UbuntuProStatus].
      */
-    fun attach(context: Context, rawToken: String): UbuntuProStatus {
+    fun attach(
+        context: Context,
+        rawToken: String,
+        onLogLine: ((String) -> Unit)? = null,
+    ): UbuntuProStatus {
         val token = rawToken.trim()
         val yaml = try {
             buildAttachConfigYaml(token)
@@ -132,6 +136,9 @@ object UbuntuProManager {
         val tempFileName = ".dl-pro-${UUID.randomUUID()}.yaml"
         val hostTempFile = File(tmpDir, tempFileName)
         val guestTempPath = "/tmp/$tempFileName"
+        val safeLog: ((String) -> Unit)? = onLogLine?.let { cb ->
+            { line -> cb(redactSecrets(line)) }
+        }
 
         val attachResult = try {
             hostTempFile.writeText(yaml, Charsets.UTF_8)
@@ -142,6 +149,7 @@ object UbuntuProManager {
                 context = context,
                 guestArgv = listOf("pro", "attach", "--attach-config", guestTempPath),
                 timeoutSeconds = 180L,
+                onOutputLine = safeLog,
             )
 
             if (primary.exitCode == 0) {
@@ -152,6 +160,7 @@ object UbuntuProManager {
                     context = context,
                     guestArgv = listOf("pro", "attach", token, "--no-auto-enable"),
                     timeoutSeconds = 180L,
+                    onOutputLine = safeLog,
                 )
                 if (attachOnly.exitCode != 0) {
                     attachOnly
@@ -160,6 +169,7 @@ object UbuntuProManager {
                         context = context,
                         guestArgv = listOf("pro", "enable", "esm-infra", "esm-apps", "--assume-yes"),
                         timeoutSeconds = 180L,
+                        onOutputLine = safeLog,
                     )
                 }
             }

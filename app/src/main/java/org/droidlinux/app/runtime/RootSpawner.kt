@@ -13,6 +13,7 @@ import android.os.Process
 import android.system.Os
 import android.util.Log
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -22,6 +23,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -36,7 +38,13 @@ data class ElevatedCommandResult(
 /**
  * UID-verified abstract Unix socket server (`<applicationId>.root`) that launches
  * elevated (fake UID 0) Linux commands for guest `sudo`/`droidlinux-root` and
- * in-app maintenance tasks such as Ubuntu Pro `pro attach` / `pro status`.
+ * in-app maintenance tasks such as APT language sync and Ubuntu Pro `pro attach`.
+ *
+ * When invoked by a guest terminal (`droidlinux-root`), [RootSpawner] attaches the
+ * child's stdin/stdout/stderr directly to the caller's passed PTY file descriptors
+ * via `/proc/self/fd/<n>` redirects so `isatty()` returns 1 inside `apt`, `nano`,
+ * and `dpkg-reconfigure` (eliminating APT's non-TTY CLI warning and preserving
+ * interactive curses TUIs and progress bars).
  */
 object RootSpawner {
     private const val TAG = "RootSpawner"
@@ -80,6 +88,7 @@ object RootSpawner {
 
     /**
      * Synchronously executes a guest command with fake root privileges and captures stdout/stderr.
+     * Optionally streams every output line in real time to [onOutputLine] for expandable UI logs.
      * Must be called from a background thread.
      */
     fun runElevated(
@@ -88,6 +97,7 @@ object RootSpawner {
         cwd: String = "/",
         extraEnv: Map<String, String> = emptyMap(),
         timeoutSeconds: Long = 120L,
+        onOutputLine: ((String) -> Unit)? = null,
     ): ElevatedCommandResult {
         val root = LinuxRuntime.rootDir(context)
         if (!LinuxRuntime.isInstalled(context)) {
@@ -95,13 +105,23 @@ object RootSpawner {
         }
 
         NativeGuest.prepare(root)
+        GuestNameService.ensureStarted(root)
+        GuestDnsServer.ensureStarted(root)
         val builder = buildElevatedProcess(context, root, guestArgv, cwd, extraEnv)
         val proc = builder.start()
 
         val stdoutBuf = ByteArrayOutputStream()
         val stderrBuf = ByteArrayOutputStream()
-        val tOut = pumpAsync(proc.inputStream, stdoutBuf, "dl-elev-out")
-        val tErr = pumpAsync(proc.errorStream, stderrBuf, "dl-elev-err")
+        val tOut = if (onOutputLine != null) {
+            pumpLinesAsync(proc.inputStream, stdoutBuf, "dl-elev-out", onOutputLine)
+        } else {
+            pumpAsync(proc.inputStream, stdoutBuf, "dl-elev-out")
+        }
+        val tErr = if (onOutputLine != null) {
+            pumpLinesAsync(proc.errorStream, stderrBuf, "dl-elev-err", onOutputLine)
+        } else {
+            pumpAsync(proc.errorStream, stderrBuf, "dl-elev-err")
+        }
 
         val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
         if (!finished) {
@@ -195,6 +215,42 @@ object RootSpawner {
         }
     }
 
+    private class StdioBinding(
+        val redirect: ProcessBuilder.Redirect?,
+        val dup: ParcelFileDescriptor?,
+    )
+
+    /**
+     * Attempts to bind a passed file descriptor (typically a `/dev/pts/N` PTY slave)
+     * directly onto the spawned child process via `/proc/self/fd/<n>` so `isatty()`
+     * succeeds inside `apt`, `nano`, and `dpkg-reconfigure`. Falls back to a Java pipe
+     * pump when `/proc/self/fd/<n>` cannot be opened directly (e.g., anonymous pipes).
+     */
+    private fun bindStdio(fd: FileDescriptor?, write: Boolean): StdioBinding {
+        if (fd == null) return StdioBinding(null, null)
+        val dup = try {
+            ParcelFileDescriptor.dup(fd)
+        } catch (_: IOException) {
+            return StdioBinding(null, null)
+        }
+        val procFdPath = File("/proc/self/fd/${dup.fd}")
+        val canDirectOpen = try {
+            if (write) FileOutputStream(procFdPath, true).close() else FileInputStream(procFdPath).close()
+            true
+        } catch (_: IOException) {
+            false
+        }
+        if (!canDirectOpen) {
+            return StdioBinding(null, dup)
+        }
+        val redirect = if (write) {
+            ProcessBuilder.Redirect.appendTo(procFdPath)
+        } else {
+            ProcessBuilder.Redirect.from(procFdPath)
+        }
+        return StdioBinding(redirect, dup)
+    }
+
     private fun executeSocketRequest(
         context: Context,
         request: JSONObject,
@@ -215,30 +271,42 @@ object RootSpawner {
 
         val root = LinuxRuntime.rootDir(context)
         NativeGuest.prepare(root)
+        GuestNameService.ensureStarted(root)
+        GuestDnsServer.ensureStarted(root)
         val builder = buildElevatedProcess(context, root, argv, cwd, extraEnv)
 
-        val dupIn = fds.getOrNull(0)?.let { runCatching { ParcelFileDescriptor.dup(it) }.getOrNull() }
-        val dupOut = fds.getOrNull(1)?.let { runCatching { ParcelFileDescriptor.dup(it) }.getOrNull() }
-        val dupErr = fds.getOrNull(2)?.let { runCatching { ParcelFileDescriptor.dup(it) }.getOrNull() }
+        val stdioIn = bindStdio(fds.getOrNull(0), write = false)
+        val stdioOut = bindStdio(fds.getOrNull(1), write = true)
+        val stdioErr = bindStdio(fds.getOrNull(2), write = true)
 
         try {
+            builder.redirectInput(stdioIn.redirect ?: ProcessBuilder.Redirect.PIPE)
+            builder.redirectOutput(stdioOut.redirect ?: ProcessBuilder.Redirect.PIPE)
+            builder.redirectError(stdioErr.redirect ?: ProcessBuilder.Redirect.PIPE)
+
             val process = builder.start()
             val pumps = mutableListOf<Thread>()
-            if (dupIn != null) {
-                pumps += pumpAsync(FileInputStream(dupIn.fileDescriptor), process.outputStream, "dl-r$id-in", closeDest = true)
-            } else {
-                runCatching { process.outputStream.close() }
+            if (stdioIn.redirect == null) {
+                if (stdioIn.dup != null) {
+                    pumps += pumpAsync(FileInputStream(stdioIn.dup.fileDescriptor), process.outputStream, "dl-r$id-in", closeDest = true)
+                } else {
+                    runCatching { process.outputStream.close() }
+                }
             }
-            pumps += pumpAsync(
-                process.inputStream,
-                dupOut?.let { FileOutputStream(it.fileDescriptor) } ?: OutputStream.nullOutputStream(),
-                "dl-r$id-out",
-            )
-            pumps += pumpAsync(
-                process.errorStream,
-                dupErr?.let { FileOutputStream(it.fileDescriptor) } ?: OutputStream.nullOutputStream(),
-                "dl-r$id-err",
-            )
+            if (stdioOut.redirect == null) {
+                pumps += pumpAsync(
+                    process.inputStream,
+                    stdioOut.dup?.let { FileOutputStream(it.fileDescriptor) } ?: OutputStream.nullOutputStream(),
+                    "dl-r$id-out",
+                )
+            }
+            if (stdioErr.redirect == null) {
+                pumps += pumpAsync(
+                    process.errorStream,
+                    stdioErr.dup?.let { FileOutputStream(it.fileDescriptor) } ?: OutputStream.nullOutputStream(),
+                    "dl-r$id-err",
+                )
+            }
 
             // Watch client control frames for forwarded signals or disconnect.
             Thread({
@@ -269,9 +337,9 @@ object RootSpawner {
                 writeFrame(out, 'X', exitCode.toString().toByteArray(Charsets.UTF_8))
             }
         } finally {
-            runCatching { dupIn?.close() }
-            runCatching { dupOut?.close() }
-            runCatching { dupErr?.close() }
+            runCatching { stdioIn.dup?.close() }
+            runCatching { stdioOut.dup?.close() }
+            runCatching { stdioErr.dup?.close() }
         }
     }
 
@@ -292,6 +360,30 @@ object RootSpawner {
         } catch (_: IOException) {
         } finally {
             if (closeDest) runCatching { to.close() }
+        }
+    }, threadName).apply {
+        isDaemon = true
+        start()
+    }
+
+    private fun pumpLinesAsync(
+        from: InputStream,
+        capture: ByteArrayOutputStream,
+        threadName: String,
+        onLine: (String) -> Unit,
+    ): Thread = Thread({
+        try {
+            BufferedReader(InputStreamReader(from, Charsets.UTF_8)).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val withNewline = "$line\n"
+                    synchronized(capture) {
+                        capture.write(withNewline.toByteArray(Charsets.UTF_8))
+                    }
+                    runCatching { onLine(line) }
+                }
+            }
+        } catch (_: IOException) {
         }
     }, threadName).apply {
         isDaemon = true
