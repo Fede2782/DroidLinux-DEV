@@ -94,7 +94,11 @@ class UserProvisionerTest {
             assertTrue(policy0.contains("require_password=0"))
             assertTrue(sudoersFile.readText().contains("NOPASSWD: ALL"))
 
-            assertTrue(File(tempRoot, "home/alex/.bashrc").isFile)
+            val bashrcFile = File(tempRoot, "home/alex/.bashrc")
+            assertTrue(bashrcFile.isFile)
+            val bashrcText = bashrcFile.readText()
+            assertTrue(bashrcText.contains("/etc/bash.bashrc"))
+            assertTrue(bashrcText.contains("bash_completion"))
             assertTrue(File(tempRoot, "home/alex/.profile").isFile)
         } finally {
             tempRoot.deleteRecursively()

@@ -248,7 +248,10 @@ object NativeGuest {
             "LD_PRELOAD" to hook(root).path,
             "DD_SPAWN" to GuestWorkers.socketName(context),
             "DD_SPAWN_SESSION" to if (sessionId > 0) sessionId.toString() else "",
-            "DD_HANDOFF" to "dbus-daemon:bash:python3:apt-get:dpkg:pro",
+            // Hand off long-lived daemons proactively while keeping interactive shells, sudo,
+            // apt, and dpkg attached to the caller's controlling PTY (/dev/tty); hook/handoff.c
+            // still automatically hands off children under Android's 32-process pressure limit.
+            "DD_HANDOFF" to "dbus-daemon",
             "DROIDLINUX_ROOT_SOCKET" to RootSpawner.socketName(context),
             "DL_USER" to username,
             "DL_HOME" to "/home/$username",

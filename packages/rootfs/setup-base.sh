@@ -16,56 +16,88 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 OVERLAY_DIR="${1:?overlay directory path inside chroot}"
 
 # 1. Stage APT policy and diversion files before running apt-get, and re-enable
-#    .mo translation catalogs (ubuntu-base ships dpkg excludes that strip /usr/share/locale/*.mo).
+#    .mo translation catalogs and manpages (ubuntu-base ships dpkg excludes that strip them).
 install -D -m 0644 "${OVERLAY_DIR}/etc/apt/apt.conf.d/50droidlinux" /etc/apt/apt.conf.d/50droidlinux
 install -D -m 0644 "${OVERLAY_DIR}/etc/apt/preferences.d/droidlinux" /etc/apt/preferences.d/droidlinux
 if [[ -f /etc/dpkg/dpkg.cfg.d/excludes ]]; then
-    sed -i -e '/^# Drop all translations$/d' -e '\#^path-exclude=/usr/share/locale/#d' /etc/dpkg/dpkg.cfg.d/excludes
+    sed -i \
+        -e '/^# Drop all translations$/d' \
+        -e '\#^path-exclude=/usr/share/locale/#d' \
+        -e '\#^path-exclude=/usr/share/man/#d' \
+        /etc/dpkg/dpkg.cfg.d/excludes
 fi
 
 # 2. Refresh package lists and upgrade base packages.
 apt-get update
 apt-get upgrade -y
 
-# 3. Install the Milestone 1 Ubuntu 26.04 LTS CLI base package set.
-#    Includes ubuntu-pro-client so users can attach esm-infra & esm-apps (10 years security updates).
+# 3. Install the complete Milestone 1 Ubuntu 26.04 LTS CLI base package set:
+#    - Debconf dialog/readline frontends (whiptail, dialog, perl, libterm-readline-gnu-perl, apt-utils)
+#    - Interactive shell UX (bash-completion, command-not-found, man-db, less, nano, vim-tiny)
+#    - Essential networking, VCS, archives & diagnostics (git, openssh-client, wget, curl, rsync,
+#      dnsutils, net-tools, iproute2, iputils-ping, htop, tree, jq, zip, unzip, bzip2, patch, lsof)
+#    - Ubuntu Pro & localization (ubuntu-pro-client, language-selector-common, locales, tzdata)
 apt-get install -y \
     apt \
+    apt-utils \
     bash \
     bash-completion \
+    bzip2 \
     ca-certificates \
+    command-not-found \
     coreutils \
     curl \
     dbus \
+    dialog \
     diffutils \
+    dnsutils \
     dpkg \
     file \
     findutils \
+    git \
+    gnupg \
     gnupg-agent \
     grep \
     gzip \
+    htop \
     iproute2 \
     iputils-ping \
+    jq \
     language-selector-common \
     less \
+    libterm-readline-gnu-perl \
     locales \
     login \
+    lsof \
+    man-db \
     nano \
+    net-tools \
+    openssh-client \
     passwd \
+    patch \
+    perl \
     procps \
     psmisc \
     python3 \
+    rsync \
     sed \
     sudo \
     tar \
+    tree \
     tzdata \
     ubuntu-keyring \
     ubuntu-pro-client \
     unzip \
     util-linux \
+    vim-tiny \
+    wget \
     whiptail \
     xz-utils \
+    zip \
     zstd
+
+# Refresh command-not-found database when available (best-effort; also refreshes on apt update).
+update-command-not-found >/dev/null 2>&1 || true
 
 # 4. Generate unpacked UTF-8 locale directories (--no-archive) so BOTH Native Userland
 #    (glibc LOCPATH=$DDNATV_ROOT/usr/lib/locale) and PRoot load locales cleanly with zero warnings.

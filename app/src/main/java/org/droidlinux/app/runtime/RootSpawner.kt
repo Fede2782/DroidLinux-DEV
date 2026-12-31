@@ -11,6 +11,7 @@ import android.net.LocalSocket
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -26,6 +27,7 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Result of an in-app elevated guest command run via [RootSpawner.runElevated]. */
@@ -42,9 +44,10 @@ data class ElevatedCommandResult(
  *
  * When invoked by a guest terminal (`droidlinux-root`), [RootSpawner] attaches the
  * child's stdin/stdout/stderr directly to the caller's passed PTY file descriptors
- * via `/proc/self/fd/<n>` redirects so `isatty()` returns 1 inside `apt`, `nano`,
- * and `dpkg-reconfigure` (eliminating APT's non-TTY CLI warning and preserving
- * interactive curses TUIs and progress bars).
+ * via `libdlthreads.so` (`fork` + `dup2` + `execve`, falling back to `/proc/self/fd/<n>`
+ * redirects) so `isatty()` returns 1 inside `apt`, `nano`, and `dpkg-reconfigure`
+ * (eliminating APT's non-TTY CLI warning and preserving interactive curses TUIs and
+ * progress bars).
  */
 object RootSpawner {
     private const val TAG = "RootSpawner"
@@ -198,7 +201,9 @@ object RootSpawner {
                 val bodyLen = input.readInt()
                 if (bodyLen <= 0 || bodyLen > 1024 * 1024) return
                 val body = ByteArray(bodyLen).also { input.readFully(it) }
-                sock.ancillaryFileDescriptors?.let { receivedFds.addAll(it) }
+                if (receivedFds.isEmpty()) {
+                    sock.ancillaryFileDescriptors?.let { receivedFds.addAll(it) }
+                }
                 if (kind != 'R'.code) return
 
                 val request = JSONObject(String(body, Charsets.UTF_8))
@@ -275,6 +280,73 @@ object RootSpawner {
         GuestDnsServer.ensureStarted(root)
         val builder = buildElevatedProcess(context, root, argv, cwd, extraEnv)
 
+        // Primary path: spawn directly via libdlthreads.so (fork + dup2 + execve) so the
+        // elevated child inherits the caller's exact /dev/pts/N PTY descriptors without
+        // Java pipes or SELinux-blocked /proc/self/fd reopens (guarantees isatty(0/1/2) == 1).
+        val dupIn = fds.getOrNull(0)?.let { runCatching { ParcelFileDescriptor.dup(it) }.getOrNull() }
+        val dupOut = fds.getOrNull(1)?.let { runCatching { ParcelFileDescriptor.dup(it) }.getOrNull() }
+        val dupErr = fds.getOrNull(2)?.let { runCatching { ParcelFileDescriptor.dup(it) }.getOrNull() }
+
+        if (ThreadSignals.isLoaded) {
+            val childPid = try {
+                val cmdArray = builder.command().toTypedArray()
+                val envArray = builder.environment().entries.map { "${it.key}=${it.value}" }.toTypedArray()
+                val dirPath = builder.directory()?.path ?: root.path
+                ThreadSignals.spawnWithFds(
+                    argv = cmdArray,
+                    envp = envArray,
+                    cwd = dirPath,
+                    fdIn = dupIn?.fd ?: -1,
+                    fdOut = dupOut?.fd ?: -1,
+                    fdErr = dupErr?.fd ?: -1,
+                )
+            } finally {
+                // Close our parent copies of the PTY FDs immediately after fork().
+                runCatching { dupIn?.close() }
+                runCatching { dupOut?.close() }
+                runCatching { dupErr?.close() }
+            }
+            if (childPid > 0) {
+                val exited = AtomicBoolean(false)
+                Thread({
+                    try {
+                        while (!exited.get()) {
+                            val kind = input.readUnsignedByte()
+                            val len = input.readInt()
+                            if (len < 0 || len > 4096) break
+                            val payload = ByteArray(len).also { input.readFully(it) }
+                            if (kind == 'S'.code) {
+                                String(payload, Charsets.UTF_8).trim().toIntOrNull()?.let { sig ->
+                                    runCatching { Process.sendSignal(childPid, sig) }
+                                    Log.d(TAG, "Forwarded signal $sig to root task $id (pid $childPid)")
+                                }
+                            }
+                        }
+                    } catch (_: IOException) {
+                        if (!exited.get()) {
+                            runCatching { Process.sendSignal(childPid, OsConstants.SIGHUP) }
+                            runCatching { Process.sendSignal(childPid, OsConstants.SIGTERM) }
+                        }
+                    }
+                }, "dl-r$id-watch").apply {
+                    isDaemon = true
+                    start()
+                }
+
+                val exitCode = ThreadSignals.waitPid(childPid)
+                exited.set(true)
+                synchronized(out) {
+                    writeFrame(out, 'X', exitCode.toString().toByteArray(Charsets.UTF_8))
+                }
+                return
+            }
+        } else {
+            runCatching { dupIn?.close() }
+            runCatching { dupOut?.close() }
+            runCatching { dupErr?.close() }
+        }
+
+        // Fallback path if native libdlthreads.so is unavailable: ProcessBuilder with /proc/self/fd redirects.
         val stdioIn = bindStdio(fds.getOrNull(0), write = false)
         val stdioOut = bindStdio(fds.getOrNull(1), write = true)
         val stdioErr = bindStdio(fds.getOrNull(2), write = true)
