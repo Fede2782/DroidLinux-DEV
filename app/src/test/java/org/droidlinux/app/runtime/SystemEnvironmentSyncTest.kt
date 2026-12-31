@@ -65,6 +65,18 @@ class SystemEnvironmentSyncTest {
     }
 
     @Test
+    fun guardsCheckLanguageSupportCodeAgainstShellInjection() {
+        val injected = SystemEnvironmentSync.mapToLinuxConfig("it").copy(
+            checkLanguageSupportCode = "it; rm -rf /",
+            languagePackPackages = listOf("language-pack-it", "bad;pkg"),
+        )
+        val cmd = SystemEnvironmentSync.buildLanguageInstallCommand(injected)
+        assertTrue(cmd.contains("check-language-support -l en "))
+        assertFalse(cmd.contains("rm -rf"))
+        assertFalse(cmd.contains("bad;pkg"))
+    }
+
+    @Test
     fun appliesOfflineLocaleKeyboardAndTimezoneFilesCleanly() {
         val root = Files.createTempDirectory("dl-locale-test").toFile()
         try {

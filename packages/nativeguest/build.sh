@@ -19,12 +19,46 @@ OUT_DIR="${1:-${DIST_ROOT}/nativeguest}"
 APP_VERSION_CODE="${APP_VERSION_CODE:-100}"
 CC_AARCH64="${CC_AARCH64:-aarch64-linux-gnu-gcc}"
 
+# Resolve the actual Android NDK root (containing toolchains/llvm/prebuilt/...), even if
+# ANDROID_NDK_HOME points to an Android SDK root or only ANDROID_HOME / ANDROID_SDK_ROOT is set.
+resolve_android_ndk() {
+    local candidate
+    for candidate in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}"; do
+        if [[ -n "$candidate" && -d "${candidate}/toolchains/llvm/prebuilt" ]]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+        if [[ -n "$candidate" && -d "${candidate}/ndk" ]]; then
+            local latest
+            latest="$(find "${candidate}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            if [[ -n "$latest" && -d "${latest}/toolchains/llvm/prebuilt" ]]; then
+                printf '%s' "$latest"
+                return 0
+            fi
+        fi
+    done
+
+    for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+        if [[ -n "$candidate" && -d "${candidate}/ndk" ]]; then
+            local latest
+            latest="$(find "${candidate}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            if [[ -n "$latest" && -d "${latest}/toolchains/llvm/prebuilt" ]]; then
+                printf '%s' "$latest"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+RESOLVED_NDK="$(resolve_android_ndk || true)"
+
 STEP_HASH="$(compute_step_hash \
     "${HERE}/sources.env" \
     "${HERE}/build.sh" \
     "${HERE}/identity_generalized.c" \
     "version=${APP_VERSION_CODE}" \
-    "ndk=${ANDROID_NDK_HOME:-none}")"
+    "ndk=${RESOLVED_NDK:-none}")"
 
 if try_restore_step_cache "nativeguest" "$STEP_HASH" "$OUT_DIR"; then
     exit 0
@@ -139,19 +173,19 @@ fi
 
 verify_elf_16k "${OUT_DIR}/libddnatv-hook.so"
 
-# 4. Optionally build 16 KiB-aligned PRoot fallback when ANDROID_NDK_HOME is available.
+# 4. Optionally build 16 KiB-aligned PRoot fallback when an Android NDK toolchain is found.
 HAS_PROOT="false"
-if [[ -n "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_NDK_HOME}" ]]; then
-    log_info "Building optional PRoot fallback with 16 KiB ELF page alignment..."
+if [[ -n "${RESOLVED_NDK}" && -d "${RESOLVED_NDK}/toolchains/llvm/prebuilt" ]]; then
+    log_info "Building optional PRoot fallback with 16 KiB ELF page alignment (NDK=${RESOLVED_NDK})..."
     # Ensure 16 KiB max-page-size is enforced on PRoot link lines.
     sed -i 's|-Wl,-z,noexecstack|-Wl,-z,noexecstack -Wl,-z,max-page-size=16384|g' \
         "${WORK_DIR}/droiddeck/tools/proot/build.sh"
-    NDK="${ANDROID_NDK_HOME}" bash "${WORK_DIR}/droiddeck/tools/proot/build.sh" "$OUT_DIR"
+    NDK="${RESOLVED_NDK}" bash "${WORK_DIR}/droiddeck/tools/proot/build.sh" "$OUT_DIR"
     verify_elf_16k "${OUT_DIR}/libproot.so"
     verify_elf_16k "${OUT_DIR}/libproot-loader.so"
     HAS_PROOT="true"
 else
-    log_warn "ANDROID_NDK_HOME not set; skipping optional PRoot fallback build."
+    log_warn "No Android NDK toolchain found (set ANDROID_NDK_HOME=<sdk>/ndk/<version> or ANDROID_HOME=<sdk>); skipping optional PRoot fallback build."
 fi
 
 # 5. Emit verified manifest.json for AssetIntegrityChecker.

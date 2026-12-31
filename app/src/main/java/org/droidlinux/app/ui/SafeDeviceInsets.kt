@@ -10,22 +10,18 @@ import androidx.compose.foundation.layout.WindowInsets as ComposeWindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.core.view.ViewCompat
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 
 /**
- * Pixel-level safe inset rectangle combining Android `safeDrawing`
+ * Pixel-level physical safe inset rectangle combining Android `safeDrawing`
  * (systemBars + displayCutout + IME) with geometric clearance for physical
  * rounded display corners (`RoundedCorner`).
  */
@@ -58,8 +54,8 @@ object SafeDeviceInsets {
     }
 
     /**
-     * Merge `safeDrawing` insets (system bars + display cutout + IME) with rounded
-     * corner clearances for all four corners.
+     * Merge physical `safeDrawing` insets (system bars + display cutout + IME) with
+     * rounded corner clearances for all four corners.
      */
     fun computeSafeInsetsPx(
         safeDrawingLeft: Int,
@@ -94,31 +90,36 @@ object SafeDeviceInsets {
             insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0,
         )
     }
+
+    /**
+     * Map physical `(left, right)` insets to logical `(start, end)` padding values
+     * for both LTR and RTL locales (Android 13+ per-app languages such as Arabic).
+     */
+    fun physicalToLogicalHorizontal(
+        leftPx: Int,
+        rightPx: Int,
+        isRtl: Boolean,
+    ): Pair<Int, Int> = if (isRtl) rightPx to leftPx else leftPx to rightPx
 }
 
 /**
  * Composable safe-area padding that respects system bars, camera punch-hole cutouts,
- * IME keyboard height, AND physical rounded display corners on every orientation and
- * multi-window configuration.
+ * IME keyboard height, AND physical rounded display corners on every orientation,
+ * locale direction, and multi-window configuration.
+ *
+ * Important: never installs a `ViewCompat.setOnApplyWindowInsetsListener` on Compose's
+ * root `AndroidComposeView` (doing so overwrites Compose's internal `WindowInsetsHolder`
+ * listener). Instead, reading `ComposeWindowInsets.safeDrawing` and `LocalConfiguration`
+ * triggers recomposition automatically on every inset, IME, or rotation change.
  */
 @Composable
 fun rememberSafeDevicePadding(extraCornerMarginDp: Int = 2): PaddingValues {
     val view = LocalView.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-
-    // Re-read rootWindowInsets whenever Android dispatches an inset or orientation update.
-    var insetsTick by remember { mutableIntStateOf(0) }
-    DisposableEffect(view) {
-        val listener = androidx.core.view.OnApplyWindowInsetsListener { v, insets ->
-            insetsTick++
-            ViewCompat.onApplyWindowInsets(v, insets)
-        }
-        ViewCompat.setOnApplyWindowInsetsListener(view, listener)
-        onDispose {
-            ViewCompat.setOnApplyWindowInsetsListener(view, null)
-        }
-    }
+    // Observing configuration guarantees recomposition across orientation & window-size changes.
+    @Suppress("UNUSED_VARIABLE")
+    val configuration = LocalConfiguration.current
 
     val safeDrawing = ComposeWindowInsets.safeDrawing.asPaddingValues()
     val safeLeftPx = with(density) { safeDrawing.calculateLeftPadding(layoutDirection).roundToPx() }
@@ -127,10 +128,7 @@ fun rememberSafeDevicePadding(extraCornerMarginDp: Int = 2): PaddingValues {
     val safeBottomPx = with(density) { safeDrawing.calculateBottomPadding().roundToPx() }
     val marginPx = with(density) { extraCornerMarginDp.dp.roundToPx() }
 
-    val radii = remember(insetsTick, view.rootWindowInsets) {
-        SafeDeviceInsets.readCornerRadii(view.rootWindowInsets)
-    }
-
+    val radii = SafeDeviceInsets.readCornerRadii(view.rootWindowInsets)
     val merged = SafeDeviceInsets.computeSafeInsetsPx(
         safeDrawingLeft = safeLeftPx,
         safeDrawingTop = safeTopPx,
@@ -143,11 +141,17 @@ fun rememberSafeDevicePadding(extraCornerMarginDp: Int = 2): PaddingValues {
         extraCornerMarginPx = marginPx,
     )
 
+    val (startPx, endPx) = SafeDeviceInsets.physicalToLogicalHorizontal(
+        leftPx = merged.left,
+        rightPx = merged.right,
+        isRtl = layoutDirection == LayoutDirection.Rtl,
+    )
+
     return with(density) {
         PaddingValues(
-            start = merged.left.toDp(),
+            start = startPx.toDp(),
             top = merged.top.toDp(),
-            end = merged.right.toDp(),
+            end = endPx.toDp(),
             bottom = merged.bottom.toDp(),
         )
     }

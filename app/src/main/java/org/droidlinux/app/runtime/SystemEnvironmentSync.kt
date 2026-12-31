@@ -65,6 +65,7 @@ object SystemEnvironmentSync {
     private const val TAG = "SystemEnvironmentSync"
 
     private val TIMEZONE_REGEX = Regex("^[A-Za-z0-9_+\\-]+(?:/[A-Za-z0-9_+\\-]+){0,2}$")
+    private val CHECK_LANG_CODE_REGEX = Regex("^[a-z]{2,3}(?:_[A-Z]{2})?$")
 
     /** Default region code when Android supplies a bare language tag (e.g., `it` -> `IT`). */
     private val DEFAULT_COUNTRY_FOR_LANG = mapOf(
@@ -106,14 +107,11 @@ object SystemEnvironmentSync {
             Locale.getDefault()
         }
 
-        // Prefer the active Android keyboard/IME subtype locale when it specifies a language,
+        // Prefer the active Android keyboard/IME subtype language tag (API 24+, always present on minSdk 35),
         // falling back to the effective app/system locale.
         val imeLocaleTag = runCatching {
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            val subtype = imm?.currentInputMethodSubtype
-            val tag = subtype?.languageTag?.takeIf { it.isNotBlank() }
-                ?: subtype?.locale?.replace('_', '-')?.takeIf { it.isNotBlank() }
-            tag
+            imm?.currentInputMethodSubtype?.languageTag?.takeIf { it.isNotBlank() }
         }.getOrNull()
 
         val timezoneId = TimeZone.getDefault().id
@@ -345,8 +343,10 @@ object SystemEnvironmentSync {
      * `check-language-support -l <code>` tool.
      */
     internal fun buildLanguageInstallCommand(config: LinuxLocaleConfig): String {
-        val code = config.checkLanguageSupportCode
-        val fallback = config.languagePackPackages.joinToString(" ")
+        val code = config.checkLanguageSupportCode.takeIf { CHECK_LANG_CODE_REGEX.matches(it) } ?: "en"
+        val fallback = config.languagePackPackages
+            .filter { it.matches(Regex("^[a-z0-9][a-z0-9+.-]+$")) }
+            .joinToString(" ")
         return buildString {
             append("export DEBIAN_FRONTEND=noninteractive; ")
             append("apt-get update -qq && ")
@@ -409,6 +409,8 @@ object SystemEnvironmentSync {
             )
             if (aptRes.exitCode == 0) {
                 packOk = true
+                // Relink symlinks & refresh RUNPATHs for newly installed packages.
+                NativeGuest.prepare(rootDir)
             } else {
                 Log.w(TAG, "Language pack install failed (exit=${aptRes.exitCode}): ${aptRes.stderr}")
                 warning = "Could not install language packages for '${config.checkLanguageSupportCode}' (offline or APT error). Local config applied; will retry when online."

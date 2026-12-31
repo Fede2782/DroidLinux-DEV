@@ -50,6 +50,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -84,6 +85,7 @@ import org.droidlinux.app.runtime.DroidLinuxPrefs
 import org.droidlinux.app.runtime.GuestWorkers
 import org.droidlinux.app.runtime.LinuxNetworkLinkComponent
 import org.droidlinux.app.runtime.LinuxRuntime
+import org.droidlinux.app.runtime.NativeGuest
 import org.droidlinux.app.runtime.SystemEnvironmentSync
 import org.droidlinux.app.runtime.ThemeMode
 import org.droidlinux.app.settings.SettingsActivity
@@ -114,6 +116,7 @@ class MainSessionActivity : ComponentActivity() {
     private var altArmed by mutableStateOf(false)
     private var assetReport by mutableStateOf<AssetCheckReport?>(null)
     private var localeSyncBanner by mutableStateOf<String?>(null)
+    private var preparingRuntime by mutableStateOf(false)
 
     @Volatile
     private var localeSyncInFlight = false
@@ -158,6 +161,7 @@ class MainSessionActivity : ComponentActivity() {
                         tabsVersion = tabsVersion,
                         tabs = tabManager?.tabs.orEmpty(),
                         activeTab = tabManager?.activeTab,
+                        preparingRuntime = preparingRuntime,
                         fontSizeSp = fontSizeSp,
                         showExtraKeys = showExtraKeys,
                         ctrlArmed = ctrlArmed,
@@ -167,10 +171,7 @@ class MainSessionActivity : ComponentActivity() {
                             tabManager?.selectTab(id)
                             attachActiveSessionToView()
                         },
-                        onNewTab = {
-                            tabManager?.createTab()
-                            attachActiveSessionToView()
-                        },
+                        onNewTab = { openNewTabAsync() },
                         onCloseTab = { id ->
                             tabManager?.closeTab(id)
                             attachActiveSessionToView()
@@ -219,8 +220,6 @@ class MainSessionActivity : ComponentActivity() {
     private fun initializeSessionRuntime(root: java.io.File) {
         GuestWorkers.startServer(this)
         networkLink = LinuxNetworkLinkComponent(this, root).also { it.start() }
-        // Immediately ensure /etc/default/locale, /etc/default/keyboard, and /etc/timezone match Android.
-        SystemEnvironmentSync.applyOfflineFiles(root, SystemEnvironmentSync.resolveHostConfig(this))
         val mgr = TerminalTabManager(
             context = this,
             onTabsChanged = { runOnUiThread { tabsVersion++ } },
@@ -233,8 +232,41 @@ class MainSessionActivity : ComponentActivity() {
             },
         )
         tabManager = mgr
-        mgr.createTab()
-        syncLocaleIfChanged()
+
+        // Stage hook updates, refresh symlinks/RUNPATHs, and sync offline locale files on IO
+        // before spawning the initial bash tab so the main thread never stalls after apt upgrades.
+        preparingRuntime = true
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                LinuxRuntime.stageNativeHook(this@MainSessionActivity, root, force = false)
+                LinuxRuntime.writeRootSocketConfig(this@MainSessionActivity, root)
+                SystemEnvironmentSync.applyOfflineFiles(root, SystemEnvironmentSync.resolveHostConfig(this@MainSessionActivity))
+                NativeGuest.prepare(root)
+            }
+            preparingRuntime = false
+            if (!isDestroyed && tabManager === mgr && mgr.tabs.isEmpty()) {
+                mgr.createTab(prepareRuntime = false)
+                attachActiveSessionToView()
+                syncLocaleIfChanged()
+            }
+        }
+    }
+
+    /**
+     * Prepares any newly installed APT symlinks/RUNPATHs on `Dispatchers.IO` and opens a new tab.
+     */
+    private fun openNewTabAsync() {
+        val mgr = tabManager ?: return
+        val root = LinuxRuntime.rootDir(this)
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                NativeGuest.prepare(root)
+            }
+            if (!isDestroyed && tabManager === mgr) {
+                mgr.createTab(prepareRuntime = false)
+                attachActiveSessionToView()
+            }
+        }
     }
 
     /**
@@ -367,6 +399,7 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
     @Suppress("UNUSED_PARAMETER") tabsVersion: Int,
     tabs: List<TerminalTab>,
     activeTab: TerminalTab?,
+    preparingRuntime: Boolean,
     fontSizeSp: Int,
     showExtraKeys: Boolean,
     ctrlArmed: Boolean,
@@ -455,8 +488,28 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                     }
                 }
 
-                // 2. Active PTY TerminalView or Session-Ended card.
-                if (activeTab == null) {
+                // 2. Active PTY TerminalView, preparing indicator, or Session-Ended card.
+                if (activeTab == null && preparingRuntime) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            LoadingIndicator(modifier = Modifier.size(44.dp))
+                            Text(
+                                text = "Starting Ubuntu 26.04 LTS…",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                } else if (activeTab == null) {
                     Box(
                         modifier = Modifier
                             .weight(1f)

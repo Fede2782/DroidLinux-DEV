@@ -5,7 +5,7 @@ package org.droidlinux.app.runtime
 
 /**
  * JNI bridge to `libdlthreads.so` for pre-exec signal hygiene and CPU affinity
- * restoration inside [GuestWorker] processes.
+ * inheritance inside [GuestWorker] processes.
  */
 object ThreadSignals {
     private val loaded: Boolean = runCatching {
@@ -13,10 +13,16 @@ object ThreadSignals {
         true
     }.getOrDefault(false)
 
-    /** Set disposition of [signal] to SIG_IGN (used for Android profiler signal 36). */
+    /** Set disposition of [signal] to `SIG_IGN` (used for Android profiler signal 36). */
     fun ignoreSignal(signal: Int): Boolean {
         if (!loaded) return false
         return nativeIgnoreSignal(signal)
+    }
+
+    /** Read the Linux CPU affinity bitmask of [pid] (or `0` for the calling thread). */
+    fun getAffinity(pid: Int): ByteArray? {
+        if (!loaded || pid < 0) return null
+        return nativeGetAffinity(pid)
     }
 
     /** Apply a Linux CPU affinity bitmask to the calling thread. */
@@ -27,6 +33,9 @@ object ThreadSignals {
 
     @JvmStatic
     private external fun nativeIgnoreSignal(signal: Int): Boolean
+
+    @JvmStatic
+    private external fun nativeGetAffinity(pid: Int): ByteArray?
 
     @JvmStatic
     private external fun nativeSetAffinity(mask: ByteArray): Boolean

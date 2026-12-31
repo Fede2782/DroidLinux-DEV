@@ -48,15 +48,20 @@ class TerminalTabManager(
 
     /**
      * Spawns a new bash login shell tab inside `/home/<username>` as `<username>`.
+     *
+     * Callers on the main thread should run [NativeGuest.prepare] on `Dispatchers.IO`
+     * beforehand and pass `prepareRuntime = false` to avoid disk scans on the UI thread.
      */
-    fun createTab(): TerminalTab? {
+    fun createTab(prepareRuntime: Boolean = false): TerminalTab? {
         val root = LinuxRuntime.rootDir(context)
         if (!LinuxRuntime.isInstalled(context)) {
             Log.w(TAG, "Cannot create terminal tab: rootfs not installed")
             return null
         }
 
-        NativeGuest.prepare(root)
+        if (prepareRuntime) {
+            NativeGuest.prepare(root)
+        }
         val username = DroidLinuxPrefs.username(context)
         val hostname = DroidLinuxPrefs.hostname(context)
         val guestHome = "/home/$username"

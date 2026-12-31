@@ -103,7 +103,7 @@ static void dl_resolve_user_identity(struct dl_user_identity *out) {
     }
 }
 
-// Collect primary + supplementary GIDs for username by parsing $DDNATV_ROOT/etc/group.
+// Collect primary + supplementary GIDs for username by streaming $DDNATV_ROOT/etc/group line-by-line.
 static int dl_collect_user_groups(const char *username, gid_t primary_gid, gid_t *out, int cap) {
     int count = 0;
     if (cap > 0 && out) out[0] = primary_gid;
@@ -118,16 +118,15 @@ static int dl_collect_user_groups(const char *username, gid_t primary_gid, gid_t
     int fd = (orig_open && grp_path) ? orig_open(grp_path, O_RDONLY | O_CLOEXEC) : -1;
     if (fd < 0) return count;
 
-    char file_buf[16384];
-    ssize_t n = read(fd, file_buf, sizeof(file_buf) - 1);
-    close(fd);
-    if (n <= 0) return count;
-    file_buf[n] = '\0';
+    FILE *f = fdopen(fd, "r");
+    if (!f) {
+        close(fd);
+        return count;
+    }
 
-    char *line = file_buf;
-    while (*line) {
-        char *nl = strchr(line, '\n');
-        if (nl) *nl = '\0';
+    char line[4096];
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
 
         // Format: name:pass:gid:member1,member2,...
         char *c1 = strchr(line, ':');
@@ -135,8 +134,7 @@ static int dl_collect_user_groups(const char *username, gid_t primary_gid, gid_t
         char *c3 = c2 ? strchr(c2 + 1, ':') : NULL;
         if (c1 && c2 && c3) {
             gid_t ggid = (gid_t)strtoul(c2 + 1, NULL, 10);
-            char *members = c3 + 1;
-            char *tok = members;
+            char *tok = c3 + 1;
             int is_member = 0;
             while (tok && *tok) {
                 char *comma = strchr(tok, ',');
@@ -161,9 +159,8 @@ static int dl_collect_user_groups(const char *username, gid_t primary_gid, gid_t
                 }
             }
         }
-        if (!nl) break;
-        line = nl + 1;
     }
+    fclose(f);
     return count;
 }
 
@@ -398,15 +395,13 @@ static int ddnatv_lookup_group(const char *search_name, gid_t search_gid, int by
     if (!orig_open) orig_open = (int (*)(const char *, int, ...))dlsym(RTLD_NEXT, "open");
     int fd = (orig_open && grp_path) ? orig_open(grp_path, O_RDONLY | O_CLOEXEC) : -1;
     if (fd >= 0) {
-        char file_buf[16384];
-        ssize_t n = read(fd, file_buf, sizeof(file_buf) - 1);
-        close(fd);
-        if (n > 0) {
-            file_buf[n] = '\0';
-            char *line = file_buf;
-            while (*line && !found) {
-                char *nl = strchr(line, '\n');
-                if (nl) *nl = '\0';
+        FILE *f = fdopen(fd, "r");
+        if (!f) {
+            close(fd);
+        } else {
+            char line[4096];
+            while (!found && fgets(line, sizeof(line), f)) {
+                line[strcspn(line, "\r\n")] = '\0';
                 char *p1 = strchr(line, ':');
                 char *p2 = p1 ? strchr(p1 + 1, ':') : NULL;
                 char *p3 = p2 ? strchr(p2 + 1, ':') : NULL;
@@ -424,9 +419,8 @@ static int ddnatv_lookup_group(const char *search_name, gid_t search_gid, int by
                         found = 1;
                     }
                 }
-                if (!nl) break;
-                line = nl + 1;
             }
+            fclose(f);
         }
     }
 #endif
@@ -506,20 +500,18 @@ static int ddnatv_lookup_passwd(const char *search_name, uid_t search_uid, int b
     if (!orig_open) orig_open = (int (*)(const char *, int, ...))dlsym(RTLD_NEXT, "open");
     int fd = (orig_open && pwd_path) ? orig_open(pwd_path, O_RDONLY | O_CLOEXEC) : -1;
     if (fd >= 0) {
-        char file_buf[16384];
-        ssize_t n = read(fd, file_buf, sizeof(file_buf) - 1);
-        close(fd);
-        if (n > 0) {
-            file_buf[n] = '\0';
-            char *line = file_buf;
-            while (*line && !found) {
-                char *nl = strchr(line, '\n');
-                if (nl) *nl = '\0';
-                char *f[7] = {0};
+        FILE *f = fdopen(fd, "r");
+        if (!f) {
+            close(fd);
+        } else {
+            char line[4096];
+            while (!found && fgets(line, sizeof(line), f)) {
+                line[strcspn(line, "\r\n")] = '\0';
+                char *flds[7] = {0};
                 char *curr = line;
                 int fi = 0;
                 while (curr && fi < 7) {
-                    f[fi++] = curr;
+                    flds[fi++] = curr;
                     char *col = strchr(curr, ':');
                     if (col && fi < 7) {
                         *col = '\0';
@@ -529,23 +521,22 @@ static int ddnatv_lookup_passwd(const char *search_name, uid_t search_uid, int b
                     }
                 }
                 if (fi >= 7) {
-                    uid_t uuid = (uid_t)strtoul(f[2], NULL, 10);
-                    gid_t ugid = (gid_t)strtoul(f[3], NULL, 10);
-                    if ((by_name && search_name && strcmp(f[0], search_name) == 0) ||
+                    uid_t uuid = (uid_t)strtoul(flds[2], NULL, 10);
+                    gid_t ugid = (gid_t)strtoul(flds[3], NULL, 10);
+                    if ((by_name && search_name && strcmp(flds[0], search_name) == 0) ||
                         (!by_name && uuid == search_uid)) {
-                        snprintf(found_name, sizeof(found_name), "%s", f[0]);
-                        snprintf(found_pass, sizeof(found_pass), "%s", f[1]);
+                        snprintf(found_name, sizeof(found_name), "%s", flds[0]);
+                        snprintf(found_pass, sizeof(found_pass), "%s", flds[1]);
                         found_uid = uuid;
                         found_gid = ugid;
-                        snprintf(found_gecos, sizeof(found_gecos), "%s", f[4]);
-                        snprintf(found_dir, sizeof(found_dir), "%s", f[5]);
-                        snprintf(found_shell, sizeof(found_shell), "%s", f[6]);
+                        snprintf(found_gecos, sizeof(found_gecos), "%s", flds[4]);
+                        snprintf(found_dir, sizeof(found_dir), "%s", flds[5]);
+                        snprintf(found_shell, sizeof(found_shell), "%s", flds[6]);
                         found = 1;
                     }
                 }
-                if (!nl) break;
-                line = nl + 1;
             }
+            fclose(f);
         }
     }
 #endif

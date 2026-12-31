@@ -58,4 +58,10 @@ class SafeDeviceInsetsTest {
         assertTrue(merged.right >= 30)
         assertTrue(merged.bottom >= 30)
     }
+
+    @Test
+    fun mapsPhysicalLeftRightToLogicalStartEndForLtrAndRtl() {
+        assertEquals(104 to 30, SafeDeviceInsets.physicalToLogicalHorizontal(104, 30, isRtl = false))
+        assertEquals(30 to 104, SafeDeviceInsets.physicalToLogicalHorizontal(104, 30, isRtl = true))
+    }
 }

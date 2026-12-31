@@ -125,6 +125,7 @@ CALLER_USER="${SUDO_USER:-$(id -un 2>/dev/null || echo "${DL_USER:-user}")}"
 LOGIN_SHELL=0
 RUN_SHELL=0
 EDIT_MODE=0
+SET_HOME=0
 BACKGROUND=0
 NON_INTERACTIVE=0
 READ_STDIN=0
@@ -161,14 +162,15 @@ while [[ $# -gt 0 ]]; do
             shift
             [[ $# -eq 0 ]] && exit 0
             ;;
-        -i|--login) LOGIN_SHELL=1; shift ;;
+        -i|--login) LOGIN_SHELL=1; SET_HOME=1; shift ;;
         -s|--shell) RUN_SHELL=1; shift ;;
         -e|--edit) EDIT_MODE=1; shift ;;
+        -H|--set-home) SET_HOME=1; shift ;;
         -b|--background) BACKGROUND=1; shift ;;
         -n|--non-interactive) NON_INTERACTIVE=1; shift ;;
         -S|--stdin) READ_STDIN=1; shift ;;
         -A|--askpass) USE_ASKPASS=1; shift ;;
-        -E|--preserve-env|--preserve-env=*|-H|--set-home|-P|--preserve-groups|-B|--bell|-N|--no-update) shift ;;
+        -E|--preserve-env|--preserve-env=*|-P|--preserve-groups|-B|--bell|-N|--no-update) shift ;;
         -p|--prompt)
             [[ $# -ge 2 ]] || { usage >&2; exit 1; }
             PROMPT_STR="$2"
@@ -221,25 +223,30 @@ if [[ "$VALIDATE_ONLY" == "1" && $# -eq 0 ]]; then
     exit 0
 fi
 
-if [[ "$EDIT_MODE" == "1" ]]; then
-    [[ $# -gt 0 ]] || { usage >&2; exit 1; }
-    EDITOR_CMD="${SUDO_EDITOR:-${VISUAL:-${EDITOR:-nano}}}"
-    exec "$EDITOR_CMD" "$@"
-fi
-
 export SUDO_USER="${CALLER_USER}"
 export SUDO_UID="${SUDO_UID:-$(id -ru 2>/dev/null || echo 1000)}"
 export SUDO_GID="${SUDO_GID:-$(id -rg 2>/dev/null || echo 1000)}"
 export SUDO_COMMAND="$*"
 export USER="root"
 export LOGNAME="root"
+if [[ "$SET_HOME" == "1" ]]; then
+    export HOME="/root"
+fi
 
 [[ -z "$WORK_DIR" ]] || cd "$WORK_DIR" || exit 1
 
 TARGET_SHELL="$(getent passwd "$CALLER_USER" 2>/dev/null | cut -d: -f7)"
 TARGET_SHELL="${TARGET_SHELL:-/bin/bash}"
 
-if [[ "$LOGIN_SHELL" == "1" ]]; then
+if [[ "$EDIT_MODE" == "1" ]]; then
+    [[ $# -gt 0 ]] || { usage >&2; exit 1; }
+    EDITOR_CMD="${SUDO_EDITOR:-${VISUAL:-${EDITOR:-nano}}}"
+    if ! command -v "$EDITOR_CMD" >/dev/null 2>&1; then
+        echo "${ME}: ${EDITOR_CMD}: editor not found" >&2
+        exit 1
+    fi
+    set -- "$EDITOR_CMD" "$@"
+elif [[ "$LOGIN_SHELL" == "1" ]]; then
     cd /root 2>/dev/null || true
     if [[ $# -gt 0 ]]; then
         set -- "$TARGET_SHELL" -l -c "$*"

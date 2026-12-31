@@ -59,6 +59,7 @@ apt-get install -y \
     ubuntu-pro-client \
     unzip \
     util-linux \
+    whiptail \
     xz-utils \
     zstd
 

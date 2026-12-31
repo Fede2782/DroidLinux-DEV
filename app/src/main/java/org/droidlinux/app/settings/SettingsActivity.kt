@@ -560,7 +560,7 @@ private fun SettingsScreen(
                 }
 
                 // =====================================================================
-                // 4. Diagnostics & About
+                // 5. Diagnostics & About
                 // =====================================================================
                 ExpressiveSectionHeader("Diagnostics & About")
                 ExpressiveSegmentedGroup {

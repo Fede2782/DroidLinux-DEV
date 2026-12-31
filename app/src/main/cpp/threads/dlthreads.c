@@ -30,6 +30,25 @@ JNIEXPORT jboolean JNICALL Java_org_droidlinux_app_runtime_ThreadSignals_nativeI
     return sigaction((int)sig, &sa, NULL) == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jbyteArray JNICALL Java_org_droidlinux_app_runtime_ThreadSignals_nativeGetAffinity(
+    JNIEnv *env,
+    jclass clazz,
+    jint pid
+) {
+    (void)clazz;
+    if (pid < 0) return NULL;
+
+    unsigned char buf[128];
+    memset(buf, 0, sizeof(buf));
+    long rc = syscall(SYS_sched_getaffinity, (pid_t)pid, sizeof(buf), buf);
+    if (rc <= 0 || rc > (long)sizeof(buf)) return NULL;
+
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)rc);
+    if (out == NULL) return NULL;
+    (*env)->SetByteArrayRegion(env, out, 0, (jsize)rc, (const jbyte *)buf);
+    return out;
+}
+
 JNIEXPORT jboolean JNICALL Java_org_droidlinux_app_runtime_ThreadSignals_nativeSetAffinity(
     JNIEnv *env,
     jclass clazz,

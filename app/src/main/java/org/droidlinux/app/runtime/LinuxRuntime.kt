@@ -9,6 +9,7 @@ import android.util.Log
 import com.github.luben.zstd.ZstdInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.droidlinux.app.BuildConfig
 import org.droidlinux.app.assets.AssetCheckReport
 import org.droidlinux.app.assets.AssetIntegrityChecker
 import java.io.BufferedInputStream
@@ -124,10 +125,17 @@ object LinuxRuntime {
 
     /**
      * Copies `assets/nativeguest/libddnatv-hook.so` into `<rootfs>/usr/lib/libddnatv-hook.so`
-     * when bundled in the APK.
+     * whenever the hook is missing or the APK version changed (ensuring upgrades refresh the hook).
      */
-    fun stageNativeHook(context: Context, root: File): Boolean {
+    fun stageNativeHook(context: Context, root: File, force: Boolean = true): Boolean {
         val target = NativeGuest.hook(root)
+        val versionStamp = File(root, "etc/droidlinux/hook-version")
+        val currentVersion = "${BuildConfig.VERSION_CODE}:${BuildConfig.VERSION_NAME}"
+        if (!force && target.isFile &&
+            runCatching { versionStamp.readText().trim() == currentVersion }.getOrDefault(false)
+        ) {
+            return true
+        }
         return try {
             context.assets.open(AssetIntegrityChecker.NATIVE_HOOK_ASSET).use { input ->
                 target.parentFile?.mkdirs()
@@ -140,6 +148,8 @@ object LinuxRuntime {
                     return false
                 }
             }
+            versionStamp.parentFile?.mkdirs()
+            versionStamp.writeText("$currentVersion\n")
             true
         } catch (e: Exception) {
             Log.w(TAG, "Native hook asset not staged (${e.message})")
@@ -178,7 +188,9 @@ object LinuxRuntime {
         val dest = File(root, cleanName)
         val canonicalRoot = root.canonicalPath
         val canonicalParent = dest.parentFile?.canonicalPath ?: canonicalRoot
-        if (!canonicalParent.startsWith(canonicalRoot)) {
+        val insideRoot = canonicalParent == canonicalRoot ||
+            canonicalParent.startsWith("$canonicalRoot${File.separator}")
+        if (!insideRoot) {
             throw IOException("Blocked tar path traversal outside rootfs: ${entry.name}")
         }
 

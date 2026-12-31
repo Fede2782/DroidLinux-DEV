@@ -34,7 +34,8 @@ data class UbuntuProStatus(
  *
  * Security invariants:
  * - Writes the `--attach-config` YAML to a private `0600` temp file inside
- *   `<rootfs>/tmp/`.
+ *   Android's host tmp directory (`LinuxRuntime.tmpDir(context)`), which is
+ *   bind-mounted to guest `/tmp`.
  * - Overwrites the temp file with zeros and unlinks it in `finally` immediately
  *   after `pro attach` finishes (whether it succeeded or failed).
  * - Never persists the raw Ubuntu Pro token to SharedPreferences or logs.
@@ -126,8 +127,8 @@ object UbuntuProManager {
             return UbuntuProStatus(errorMessage = e.message)
         }
 
-        val root = LinuxRuntime.rootDir(context)
-        val tmpDir = File(root, "tmp").apply { mkdirs() }
+        // Write into the host directory bound to guest /tmp (LinuxRuntime.defaultBinds maps files/tmp -> /tmp).
+        val tmpDir = LinuxRuntime.tmpDir(context)
         val tempFileName = ".dl-pro-${UUID.randomUUID()}.yaml"
         val hostTempFile = File(tmpDir, tempFileName)
         val guestTempPath = "/tmp/$tempFileName"

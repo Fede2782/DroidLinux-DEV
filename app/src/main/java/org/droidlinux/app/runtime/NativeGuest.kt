@@ -49,7 +49,7 @@ object NativeGuest {
 
     private const val RUNPATH_CONF = "etc/ld.so.conf.d/zz-droidlinux-native.conf"
     private const val RUNPATH_STAMP = "etc/droidlinux/native-runpath-signature"
-    private const val RELINK_STAMP = "etc/droidlinux/native-symlinks-v1"
+    private const val RELINK_STAMP = "etc/droidlinux/native-symlinks-signature"
 
     /** Path to `libddexec.so` inside nativeLibraryDir (required on Android 10+ / targetSdk >= 29). */
     @Volatile
@@ -173,6 +173,11 @@ object NativeGuest {
         val hostname = DroidLinuxPrefs.hostname(context)
         val hostBinary = resolveGuestExecutable(root, guestProgram)
         val localeCfg = SystemEnvironmentSync.resolveHostConfig(context)
+        // Use C.UTF-8 for elevated system maintenance commands (apt/dpkg/pro) so they never
+        // emit Perl locale warnings before locale-gen finishes generating a new user locale.
+        val effectiveLang = if (asRoot) "C.UTF-8" else localeCfg.posixLocale
+        val effectiveLanguage = if (asRoot) "C" else localeCfg.languageEnv
+        val sessionId = GuestWorkers.currentSessionId()
 
         val env = linkedMapOf(
             "DDNATV_ROOT" to root.path,
@@ -183,6 +188,7 @@ object NativeGuest {
             "DDNATV_BINDS" to binds.joinToString("|"),
             "LD_PRELOAD" to hook(root).path,
             "DD_SPAWN" to GuestWorkers.socketName(context),
+            "DD_SPAWN_SESSION" to if (sessionId > 0) sessionId.toString() else "",
             "DD_HANDOFF" to "dbus-daemon:bash:python3:apt-get:dpkg:pro",
             "DROIDLINUX_ROOT_SOCKET" to RootSpawner.socketName(context),
             "DL_USER" to username,
@@ -193,9 +199,9 @@ object NativeGuest {
             "HOME" to homeDir,
             "SHELL" to "/bin/bash",
             "TERM" to "xterm-256color",
-            "LANG" to localeCfg.posixLocale,
-            "LANGUAGE" to localeCfg.languageEnv,
-            "LC_ALL" to localeCfg.posixLocale,
+            "LANG" to effectiveLang,
+            "LANGUAGE" to effectiveLanguage,
+            "LC_ALL" to effectiveLang,
             "TZ" to localeCfg.timezoneId,
             "XKB_DEFAULT_LAYOUT" to localeCfg.xkbLayout,
             "XKB_DEFAULT_VARIANT" to localeCfg.xkbVariant,
@@ -241,6 +247,8 @@ object NativeGuest {
         }
         cmd.addAll(guestArgv)
 
+        val effectiveLang = if (asRoot) "C.UTF-8" else localeCfg.posixLocale
+        val effectiveLanguage = if (asRoot) "C" else localeCfg.languageEnv
         val env = linkedMapOf(
             "PROOT_LOADER" to LinuxRuntime.prootLoader(context).path,
             "PROOT_TMP_DIR" to LinuxRuntime.tmpDir(context).path,
@@ -250,9 +258,9 @@ object NativeGuest {
             "HOME" to homeDir,
             "SHELL" to "/bin/bash",
             "TERM" to "xterm-256color",
-            "LANG" to localeCfg.posixLocale,
-            "LANGUAGE" to localeCfg.languageEnv,
-            "LC_ALL" to localeCfg.posixLocale,
+            "LANG" to effectiveLang,
+            "LANGUAGE" to effectiveLanguage,
+            "LC_ALL" to effectiveLang,
             "TZ" to localeCfg.timezoneId,
             "XKB_DEFAULT_LAYOUT" to localeCfg.xkbLayout,
             "XKB_DEFAULT_VARIANT" to localeCfg.xkbVariant,
@@ -278,10 +286,17 @@ object NativeGuest {
     /**
      * Rewrites absolute guest symlinks (e.g. `/usr/bin/sh -> /bin/dash`) into relative symlinks
      * so both Native Userland and PRoot resolve them identically inside [root].
+     *
+     * Keyed on `var/lib/dpkg/status` modification time + size so newly installed APT packages
+     * automatically have their absolute symlinks relinked on the next [prepare] pass.
      */
     fun relinkAbsoluteSymlinks(root: File): Int {
         val stamp = File(root, RELINK_STAMP)
-        if (stamp.isFile) return 0
+        val dpkgStatus = File(root, "var/lib/dpkg/status")
+        val signature = "${dpkgStatus.lastModified()}:${dpkgStatus.length()}"
+        if (stamp.isFile && runCatching { stamp.readText().trim() == signature }.getOrDefault(false)) {
+            return 0
+        }
 
         val rootPath = root.toPath()
         var rewritten = 0
@@ -318,7 +333,7 @@ object NativeGuest {
         })
 
         stamp.parentFile?.mkdirs()
-        stamp.writeText("ok\n")
+        stamp.writeText("$signature\n")
         return rewritten
     }
 
