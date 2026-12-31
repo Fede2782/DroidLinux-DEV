@@ -25,6 +25,8 @@ import java.nio.file.attribute.BasicFileAttributes
 object NativeGuest {
     private const val TAG = "NativeGuest"
     const val HOOK_REL_PATH = "usr/lib/libddnatv-hook.so"
+    const val DEFAULT_PATH =
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games"
 
     private val LIB_DIRS = listOf(
         "usr/lib",
@@ -273,7 +275,7 @@ object NativeGuest {
             "TZ" to localeCfg.timezoneId,
             "XKB_DEFAULT_LAYOUT" to localeCfg.xkbLayout,
             "XKB_DEFAULT_VARIANT" to localeCfg.xkbVariant,
-            "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PATH" to DEFAULT_PATH,
         )
 
         if (!asRoot) {
@@ -351,7 +353,7 @@ object NativeGuest {
             "TZ" to localeCfg.timezoneId,
             "XKB_DEFAULT_LAYOUT" to localeCfg.xkbLayout,
             "XKB_DEFAULT_VARIANT" to localeCfg.xkbVariant,
-            "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PATH" to DEFAULT_PATH,
         )
         env.putAll(extraEnv)
         env["LANG"] = effectiveLang

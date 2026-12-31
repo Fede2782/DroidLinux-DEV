@@ -128,7 +128,7 @@ authenticate_user() {
     return 1
 }
 
-export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games"
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games"
 
 CALLER_USER="${SUDO_USER:-$(id -un 2>/dev/null || echo "${DL_USER:-user}")}"
 LOGIN_SHELL=0
