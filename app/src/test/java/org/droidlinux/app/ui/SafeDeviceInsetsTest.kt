@@ -60,6 +60,33 @@ class SafeDeviceInsetsTest {
         assertEquals(110, merged.top)
         assertEquals(9, merged.right)
         assertEquals(64, merged.bottom)
+
+        // Zone-specific insets: top bar and middle body (Terminal) stay 0px regardless of IME state!
+        assertEquals(0, merged.topLeft)
+        assertEquals(0, merged.topRight)
+        assertEquals(0, merged.bodyLeft)
+        assertEquals(0, merged.bodyRight)
+        assertEquals(9, merged.bottomLeft)
+        assertEquals(9, merged.bottomRight)
+
+        // When the IME keyboard opens (bottom=900px), top bar and body stay identically 0px (zero shift!).
+        val imeOpen = SafeDeviceInsets.computeSafeInsetsPx(
+            safeDrawingLeft = 0,
+            safeDrawingTop = 110,
+            safeDrawingRight = 0,
+            safeDrawingBottom = 900,
+            topLeftRadius = 100,
+            topRightRadius = 100,
+            bottomLeftRadius = 100,
+            bottomRightRadius = 100,
+            extraCornerMarginPx = 2,
+        )
+        assertEquals(merged.topLeft, imeOpen.topLeft)
+        assertEquals(merged.topRight, imeOpen.topRight)
+        assertEquals(merged.bodyLeft, imeOpen.bodyLeft)
+        assertEquals(merged.bodyRight, imeOpen.bodyRight)
+        assertEquals(0, imeOpen.bottomLeft)
+        assertEquals(0, imeOpen.bottomRight)
     }
 
     @Test

@@ -493,8 +493,8 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(
-                                    start = safe.start + 12.dp,
-                                    end = safe.end + 8.dp,
+                                    start = safe.bodyStart + 12.dp,
+                                    end = safe.bodyEnd + 8.dp,
                                     top = 6.dp,
                                     bottom = 6.dp,
                                 ),
@@ -530,8 +530,8 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                             .weight(1f)
                             .fillMaxWidth()
                             .padding(
-                                start = safe.start + 24.dp,
-                                end = safe.end + 24.dp,
+                                start = safe.bodyStart + 24.dp,
+                                end = safe.bodyEnd + 24.dp,
                                 bottom = terminalBottomPad + 24.dp,
                                 top = 24.dp,
                             ),
@@ -555,8 +555,8 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                             .weight(1f)
                             .fillMaxWidth()
                             .padding(
-                                start = safe.start + 24.dp,
-                                end = safe.end + 24.dp,
+                                start = safe.bodyStart + 24.dp,
+                                end = safe.bodyEnd + 24.dp,
                                 bottom = terminalBottomPad + 24.dp,
                                 top = 24.dp,
                             ),
@@ -597,8 +597,8 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                             .weight(1f)
                             .fillMaxWidth()
                             .padding(
-                                start = safe.start,
-                                end = safe.end,
+                                start = safe.bodyStart,
+                                end = safe.bodyEnd,
                                 bottom = terminalBottomPad,
                             ),
                         factory = { ctx ->
@@ -823,8 +823,8 @@ private fun PhoneCompactTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = safe.start + 12.dp,
-                    end = safe.end + 8.dp,
+                    start = safe.topBarStart + 12.dp,
+                    end = safe.topBarEnd + 8.dp,
                     top = safe.top + 6.dp,
                     bottom = 6.dp,
                 ),
@@ -913,8 +913,8 @@ private fun LargeScreenBrowserTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = safe.start + 10.dp,
-                    end = safe.end + 8.dp,
+                    start = safe.topBarStart + 10.dp,
+                    end = safe.topBarEnd + 8.dp,
                     top = safe.top + 6.dp,
                 ),
             verticalAlignment = Alignment.Bottom,
@@ -1042,8 +1042,8 @@ private fun ExtraKeysBar(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(
-                    start = safe.start + 6.dp,
-                    end = safe.end + 6.dp,
+                    start = safe.bottomBarStart + 6.dp,
+                    end = safe.bottomBarEnd + 6.dp,
                     top = 5.dp,
                     bottom = safe.bottom + 5.dp,
                 ),

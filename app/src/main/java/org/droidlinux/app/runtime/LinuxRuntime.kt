@@ -125,18 +125,21 @@ object LinuxRuntime {
 
     /**
      * Copies `assets/nativeguest/libddnatv-hook.so` into `<rootfs>/usr/lib/libddnatv-hook.so`
-     * whenever the hook is missing or the APK version changed (ensuring upgrades refresh the hook).
+     * whenever the hook is missing or its SHA-256 differs from the bundled APK asset.
+     *
+     * Comparing the actual SHA-256 digest guarantees every updated APK build immediately
+     * deploys the latest `libddnatv-hook.so` even when `versionCode` has not changed.
      */
     fun stageNativeHook(context: Context, root: File, force: Boolean = true): Boolean {
         val target = NativeGuest.hook(root)
-        val versionStamp = File(root, "etc/droidlinux/hook-version")
-        val currentVersion = "${BuildConfig.VERSION_CODE}:${BuildConfig.VERSION_NAME}"
-        if (!force && target.isFile &&
-            runCatching { versionStamp.readText().trim() == currentVersion }.getOrDefault(false)
-        ) {
-            return true
-        }
         return try {
+            val assetSha = context.assets.open(AssetIntegrityChecker.NATIVE_HOOK_ASSET).use { input ->
+                AssetIntegrityChecker.sha256Hex(input)
+            }
+            if (!force && target.isFile) {
+                val diskSha = target.inputStream().use { AssetIntegrityChecker.sha256Hex(it) }
+                if (diskSha == assetSha) return true
+            }
             context.assets.open(AssetIntegrityChecker.NATIVE_HOOK_ASSET).use { input ->
                 target.parentFile?.mkdirs()
                 val tmp = File(target.parentFile, ".libddnatv-hook.so.tmp")
@@ -148,8 +151,7 @@ object LinuxRuntime {
                     return false
                 }
             }
-            versionStamp.parentFile?.mkdirs()
-            versionStamp.writeText("$currentVersion\n")
+            Log.i(TAG, "Staged updated libddnatv-hook.so (sha256=${assetSha.take(12)}…)")
             true
         } catch (e: Exception) {
             Log.w(TAG, "Native hook asset not staged (${e.message})")

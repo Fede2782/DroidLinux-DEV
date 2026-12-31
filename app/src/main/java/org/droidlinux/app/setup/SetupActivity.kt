@@ -325,8 +325,8 @@ private fun SetupWizardHost(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        start = safe.start + 20.dp,
-                        end = safe.end + 20.dp,
+                        start = safe.topBarStart + 20.dp,
+                        end = safe.topBarEnd + 20.dp,
                         top = safe.top + 8.dp,
                         bottom = 8.dp,
                     ),
@@ -358,8 +358,8 @@ private fun SetupWizardHost(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(
-                        start = safe.start + 20.dp,
-                        end = safe.end + 20.dp,
+                        start = safe.bodyStart + 20.dp,
+                        end = safe.bodyEnd + 20.dp,
                         top = 12.dp,
                         bottom = if (step == 4) safe.bottom + 20.dp else 12.dp,
                     ),
@@ -445,8 +445,8 @@ private fun SetupWizardHost(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            start = safe.start + 20.dp,
-                            end = safe.end + 20.dp,
+                            start = safe.bottomBarStart + 20.dp,
+                            end = safe.bottomBarEnd + 20.dp,
                             top = 10.dp,
                             bottom = safe.bottom + 14.dp,
                         ),

@@ -23,30 +23,43 @@ import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
- * Pixel-level physical safe inset rectangle combining Android `safeDrawing`
- * (systemBars + displayCutout + IME) with exact geometric clearance for physical
- * rounded display corners (`RoundedCorner`).
+ * Pixel-level physical safe insets separated by vertical screen zone so that
+ * opening or closing the on-screen keyboard (IME) NEVER causes lateral margins
+ * on the top bar or middle body (Terminal) to shift.
  */
 data class SafeInsetsPx(
     val left: Int,
     val top: Int,
     val right: Int,
     val bottom: Int,
+    val topLeft: Int = left,
+    val topRight: Int = right,
+    val bodyLeft: Int = left,
+    val bodyRight: Int = right,
+    val bottomLeft: Int = left,
+    val bottomRight: Int = right,
 )
 
 /**
- * Logical `Dp` safe-area insets for edge-to-edge Material 3 Expressive layouts.
- *
- * Per Android 15–17 edge-to-edge guidelines, colored surfaces (top bars, bottom
- * extra-keys bar, screen backgrounds) extend full-bleed behind system bars and
- * cutouts while ONLY interactive content (text, icons, buttons, terminal cells)
- * is padded by these insets.
+ * Logical `Dp` safe-area insets for edge-to-edge Material 3 Expressive layouts:
+ *  - `topBarStart` / `topBarEnd`: horizontal clearance for top bars (top corners + cutout ONLY).
+ *  - `bodyStart` / `bodyEnd`: horizontal clearance for middle content such as the Terminal
+ *    canvas (display cutout ONLY — 0dp in portrait whether the keyboard is open or closed).
+ *  - `bottomBarStart` / `bottomBarEnd`: horizontal clearance for bottom-edge bars
+ *    (bottom corners + cutout).
+ *  - `start` / `end`: conservative union (`max` across zones) for single-scroll screens.
  */
 data class SafeDeviceInsetsDp(
     val start: Dp,
     val top: Dp,
     val end: Dp,
     val bottom: Dp,
+    val topBarStart: Dp = start,
+    val topBarEnd: Dp = end,
+    val bodyStart: Dp = start,
+    val bodyEnd: Dp = end,
+    val bottomBarStart: Dp = start,
+    val bottomBarEnd: Dp = end,
 ) {
     fun toPaddingValues(): PaddingValues = PaddingValues(start = start, top = top, end = end, bottom = bottom)
 }
@@ -54,16 +67,11 @@ data class SafeDeviceInsetsDp(
 /**
  * Pure geometric inset calculations for display cutouts and rounded corners.
  *
- * Instead of blindly applying a large symmetric horizontal inset even when the
- * status bar or navigation bar already pushes content past the corner curve
- * (which would create ugly side borders on portrait phones), we:
- *  1. Ensure `top` and `bottom` clear at least `r * (1 - cos(45°))` for their corners.
- *  2. Compute the exact horizontal circular-arc chord inset at the already-secured
- *     vertical distance `y`:
- *       `x(y) = 0` when `y >= r`, else `r - sqrt(r^2 - (r - y)^2)`.
- *
- * This guarantees zero clipping on every orientation and rounded display while
- * keeping portrait screens clean and border-free.
+ * Computes zone-specific circular-arc chord clearances so:
+ *  - Top bars depend ONLY on top corners + side cutout (never affected by IME).
+ *  - Middle body (Terminal) depends ONLY on side cutout (`safeDrawingLeft`/`Right`),
+ *    keeping a rock-solid 0dp side margin on portrait phones whether IME is open or closed.
+ *  - Bottom bars depend ONLY on bottom corners + side cutout.
  */
 object SafeDeviceInsets {
     private val ONE_MINUS_COS_45 = 1.0 - cos(Math.PI / 4.0)
@@ -94,7 +102,7 @@ object SafeDeviceInsets {
 
     /**
      * Merge physical `safeDrawing` insets (system bars + display cutout + IME) with
-     * exact circular-arc rounded corner clearances for all four corners.
+     * zone-specific circular-arc rounded corner clearances for all four corners.
      */
     fun computeSafeInsetsPx(
         safeDrawingLeft: Int,
@@ -122,18 +130,25 @@ object SafeDeviceInsets {
             ),
         )
 
-        val leftCorner = max(
-            horizontalCornerClearancePx(topLeftRadius, top, extraCornerMarginPx),
-            horizontalCornerClearancePx(bottomLeftRadius, bottom, extraCornerMarginPx),
-        )
-        val rightCorner = max(
-            horizontalCornerClearancePx(topRightRadius, top, extraCornerMarginPx),
-            horizontalCornerClearancePx(bottomRightRadius, bottom, extraCornerMarginPx),
-        )
+        val topLeft = max(safeDrawingLeft, horizontalCornerClearancePx(topLeftRadius, top, extraCornerMarginPx))
+        val topRight = max(safeDrawingRight, horizontalCornerClearancePx(topRightRadius, top, extraCornerMarginPx))
+        val bottomLeft = max(safeDrawingLeft, horizontalCornerClearancePx(bottomLeftRadius, bottom, extraCornerMarginPx))
+        val bottomRight = max(safeDrawingRight, horizontalCornerClearancePx(bottomRightRadius, bottom, extraCornerMarginPx))
 
-        val left = max(safeDrawingLeft, leftCorner)
-        val right = max(safeDrawingRight, rightCorner)
-        return SafeInsetsPx(left = left, top = top, right = right, bottom = bottom)
+        val left = max(topLeft, bottomLeft)
+        val right = max(topRight, bottomRight)
+        return SafeInsetsPx(
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            topLeft = topLeft,
+            topRight = topRight,
+            bodyLeft = safeDrawingLeft,
+            bodyRight = safeDrawingRight,
+            bottomLeft = bottomLeft,
+            bottomRight = bottomRight,
+        )
     }
 
     /** Read all four rounded corner radii from an Android [WindowInsets] instance. */
@@ -159,16 +174,14 @@ object SafeDeviceInsets {
 }
 
 /**
- * Returns individual logical safe-area insets (`start`, `top`, `end`, `bottom`) so screens
- * can render edge-to-edge colored surfaces while keeping text, icons, buttons, and PTY
- * cells strictly inside cutouts, system bars, IME, and rounded display corners.
+ * Returns zone-specific logical safe-area insets so screens can render edge-to-edge
+ * colored surfaces without lateral margins shifting when the IME keyboard opens or closes.
  */
 @Composable
 fun rememberSafeDeviceInsets(extraCornerMarginDp: Int = 2): SafeDeviceInsetsDp {
     val view = LocalView.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-    // Observing configuration guarantees recomposition across orientation & window-size changes.
     @Suppress("UNUSED_VARIABLE")
     val configuration = LocalConfiguration.current
 
@@ -192,11 +205,11 @@ fun rememberSafeDeviceInsets(extraCornerMarginDp: Int = 2): SafeDeviceInsetsDp {
         extraCornerMarginPx = marginPx,
     )
 
-    val (startPx, endPx) = SafeDeviceInsets.physicalToLogicalHorizontal(
-        leftPx = merged.left,
-        rightPx = merged.right,
-        isRtl = layoutDirection == LayoutDirection.Rtl,
-    )
+    val isRtl = layoutDirection == LayoutDirection.Rtl
+    val (startPx, endPx) = SafeDeviceInsets.physicalToLogicalHorizontal(merged.left, merged.right, isRtl)
+    val (topStartPx, topEndPx) = SafeDeviceInsets.physicalToLogicalHorizontal(merged.topLeft, merged.topRight, isRtl)
+    val (bodyStartPx, bodyEndPx) = SafeDeviceInsets.physicalToLogicalHorizontal(merged.bodyLeft, merged.bodyRight, isRtl)
+    val (botStartPx, botEndPx) = SafeDeviceInsets.physicalToLogicalHorizontal(merged.bottomLeft, merged.bottomRight, isRtl)
 
     return with(density) {
         SafeDeviceInsetsDp(
@@ -204,6 +217,12 @@ fun rememberSafeDeviceInsets(extraCornerMarginDp: Int = 2): SafeDeviceInsetsDp {
             top = merged.top.toDp(),
             end = endPx.toDp(),
             bottom = merged.bottom.toDp(),
+            topBarStart = topStartPx.toDp(),
+            topBarEnd = topEndPx.toDp(),
+            bodyStart = bodyStartPx.toDp(),
+            bodyEnd = bodyEndPx.toDp(),
+            bottomBarStart = botStartPx.toDp(),
+            bottomBarEnd = botEndPx.toDp(),
         )
     }
 }

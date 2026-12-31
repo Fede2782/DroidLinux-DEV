@@ -252,8 +252,8 @@ private fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        start = safe.start + 8.dp,
-                        end = safe.end + 8.dp,
+                        start = safe.topBarStart + 8.dp,
+                        end = safe.topBarEnd + 8.dp,
                         top = safe.top + 8.dp,
                         bottom = 8.dp,
                     ),
@@ -274,8 +274,8 @@ private fun SettingsScreen(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(
-                        start = safe.start + 16.dp,
-                        end = safe.end + 16.dp,
+                        start = safe.bodyStart + 16.dp,
+                        end = safe.bodyEnd + 16.dp,
                         top = 4.dp,
                         bottom = safe.bottom + 24.dp,
                     ),

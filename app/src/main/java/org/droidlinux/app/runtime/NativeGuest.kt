@@ -113,6 +113,9 @@ object NativeGuest {
         prepareNameService(root)
         GuestNameService.ensureStarted(root)
         GuestDnsServer.ensureStarted(root)
+        // Mirror Ubuntu language-pack .mo catalogs into /usr/share/locale/ so both glibc
+        // gettext and Python/Qt tools find installed translations immediately.
+        SystemEnvironmentSync.linkLangpackCatalogs(root)
         syncLibraryDirs(root)
     }
 

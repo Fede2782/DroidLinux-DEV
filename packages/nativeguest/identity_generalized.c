@@ -760,59 +760,282 @@ int DDNATV_NSS_SYM(getpwnam_r)(const char *name, struct passwd *pwd, char *buf, 
 // ---------------------------------------------------------------------------
 // GNU gettext localization bridge for Native Userland:
 // glibc's internal _nl_load_domain() opens .mo message catalogs via internal
-// __open_nocancel() using the dirname registered with bindtextdomain() (default
-// "/usr/share/locale"), which bypasses LD_PRELOAD open() hooks and fails on
-// Android's host filesystem. Rewriting dirname into $DDNATV_ROOT here makes
-// localized Ubuntu packages (apt, dpkg, coreutils, bash, nano, etc.) render
-// natively in the user's configured language without PRoot.
+// __open_nocancel() using the bound dirname (default "/usr/share/locale"),
+// which bypasses LD_PRELOAD open() hooks and fails on Android's host FS.
+// Furthermore, binaries like /usr/bin/apt import dgettext() directly without
+// calling bindtextdomain(), and Ubuntu language packs install .mo catalogs
+// under /usr/share/locale-langpack/ as well as /usr/share/locale/.
+//
+// Interposing bindtextdomain, textdomain, and all *gettext() entry points to
+// resolve each domain once into $DDNATV_ROOT/usr/share/locale[-langpack] makes
+// localized Ubuntu packages (apt, libapt-pkg, dpkg, coreutils, bash, nano,
+// libc, etc.) display in the user's language identically to PRoot.
 // ---------------------------------------------------------------------------
-char *bindtextdomain(const char *domainname, const char *dirname) {
-    static char *(*orig_bindtextdomain)(const char *, const char *) = NULL;
-    if (!orig_bindtextdomain) {
-        orig_bindtextdomain = (char *(*)(const char *, const char *))dlsym(RTLD_NEXT, "bindtextdomain");
-    }
-    if (!orig_bindtextdomain) return NULL;
-    if (dirname && dirname[0] == '/') {
-        init_ddnatv_hook();
-        if (g_ddnatv_root[0] != '\0' && strncmp(dirname, g_ddnatv_root, strlen(g_ddnatv_root)) != 0) {
-            char mapped[PATH_MAX];
-            const char *host_dir = rewrite_path(dirname, mapped, sizeof(mapped));
-            if (host_dir && host_dir[0] != '\0') {
-                return orig_bindtextdomain(domainname, host_dir);
+#define DL_INTL_CACHE_SIZE 64
+static pthread_mutex_t g_intl_mutex = PTHREAD_MUTEX_INITIALIZER;
+static char g_intl_cached_domains[DL_INTL_CACHE_SIZE][64];
+static int g_intl_cached_count = 0;
+static __thread int t_in_intl = 0;
+
+static char *(*dl_orig_bindtextdomain(void))(const char *, const char *) {
+    static char *(*fn)(const char *, const char *) = NULL;
+    if (!fn) fn = (char *(*)(const char *, const char *))dlsym(RTLD_NEXT, "bindtextdomain");
+    return fn;
+}
+
+static char *(*dl_orig_textdomain(void))(const char *) {
+    static char *(*fn)(const char *) = NULL;
+    if (!fn) fn = (char *(*)(const char *))dlsym(RTLD_NEXT, "textdomain");
+    return fn;
+}
+
+// Test whether <base>/<lang>/LC_MESSAGES/<domain>.mo exists without re-entering open() hooks.
+static int dl_mo_exists(const char *base_dir, const char *lang, const char *domain) {
+    char candidate[PATH_MAX];
+    int n = snprintf(candidate, sizeof(candidate), "%s/%s/LC_MESSAGES/%s.mo", base_dir, lang, domain);
+    if (n <= 0 || (size_t)n >= sizeof(candidate)) return 0;
+    return call_orig_syscall(SYS_faccessat, (unsigned long)AT_FDCWD, (unsigned long)candidate, R_OK, 0, 0, 0) == 0;
+}
+
+// Check if domain.mo exists under base_dir for any active language tag in LANGUAGE / LC_ALL / LC_MESSAGES / LANG.
+static int dl_catalog_in_dir(const char *base_dir, const char *domain) {
+    if (!domain || !domain[0]) return 0;
+
+    // 1. Check LANGUAGE colon-separated fallback list (e.g. "fr_FR:fr:en_US:en").
+    const char *language = getenv("LANGUAGE");
+    if (language && language[0]) {
+        char copy[256];
+        snprintf(copy, sizeof(copy), "%s", language);
+        char *save = NULL;
+        for (char *tok = strtok_r(copy, ":", &save); tok; tok = strtok_r(NULL, ":", &save)) {
+            if (!tok[0] || strcmp(tok, "C") == 0 || strcmp(tok, "POSIX") == 0) continue;
+            if (dl_mo_exists(base_dir, tok, domain)) return 1;
+            char *under = strchr(tok, '_');
+            if (under) {
+                char short_lang[32];
+                size_t len = (size_t)(under - tok);
+                if (len > 0 && len < sizeof(short_lang)) {
+                    memcpy(short_lang, tok, len);
+                    short_lang[len] = '\0';
+                    if (dl_mo_exists(base_dir, short_lang, domain)) return 1;
+                }
             }
         }
     }
-    return orig_bindtextdomain(domainname, dirname);
+
+    // 2. Check LC_ALL / LC_MESSAGES / LANG (e.g. "fr_FR.UTF-8" -> "fr_FR", "fr").
+    const char *loc = getenv("LC_ALL");
+    if (!loc || !loc[0]) loc = getenv("LC_MESSAGES");
+    if (!loc || !loc[0]) loc = getenv("LANG");
+    if (loc && loc[0] && strcmp(loc, "C") != 0 && strcmp(loc, "POSIX") != 0) {
+        char base[64];
+        snprintf(base, sizeof(base), "%s", loc);
+        base[strcspn(base, ".@")] = '\0';
+        if (base[0] && dl_mo_exists(base_dir, base, domain)) return 1;
+        char *under = strchr(base, '_');
+        if (under) {
+            *under = '\0';
+            if (base[0] && dl_mo_exists(base_dir, base, domain)) return 1;
+        }
+    }
+    return 0;
+}
+
+// Resolve guest dirname (e.g. "/usr/share/locale") to the best host catalog directory under $DDNATV_ROOT.
+static const char *dl_resolve_locale_dir(const char *domain, const char *dirname, char *buf, size_t cap) {
+    init_ddnatv_hook();
+    if (g_ddnatv_root[0] == '\0' || !dirname || dirname[0] != '/') return dirname;
+    size_t rlen = strlen(g_ddnatv_root);
+    if (strncmp(dirname, g_ddnatv_root, rlen) == 0 &&
+        (dirname[rlen] == '/' || dirname[rlen] == '\0')) {
+        return dirname;
+    }
+
+    // For Ubuntu's default /usr/share/locale, prefer /usr/share/locale-langpack when
+    // the domain's .mo catalog lives in Ubuntu's language-pack directory.
+    if (strcmp(dirname, "/usr/share/locale") == 0 || strcmp(dirname, "/usr/share/locale/") == 0) {
+        char std_dir[PATH_MAX];
+        char pack_dir[PATH_MAX];
+        const char *host_std = rewrite_path("/usr/share/locale", std_dir, sizeof(std_dir));
+        const char *host_pack = rewrite_path("/usr/share/locale-langpack", pack_dir, sizeof(pack_dir));
+        if (host_pack && domain && dl_catalog_in_dir(host_pack, domain)) {
+            snprintf(buf, cap, "%s", host_pack);
+            return buf;
+        }
+        if (host_std && host_std[0] != '\0') {
+            snprintf(buf, cap, "%s", host_std);
+            return buf;
+        }
+    }
+
+    const char *mapped = rewrite_path(dirname, buf, cap);
+    return (mapped && mapped[0] != '\0') ? mapped : dirname;
+}
+
+static int dl_domain_already_cached(const char *domain) {
+    int found = 0;
+    pthread_mutex_lock(&g_intl_mutex);
+    for (int i = 0; i < g_intl_cached_count; i++) {
+        if (strcmp(g_intl_cached_domains[i], domain) == 0) {
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_intl_mutex);
+    return found;
+}
+
+static void dl_cache_domain(const char *domain) {
+    pthread_mutex_lock(&g_intl_mutex);
+    for (int i = 0; i < g_intl_cached_count; i++) {
+        if (strcmp(g_intl_cached_domains[i], domain) == 0) {
+            pthread_mutex_unlock(&g_intl_mutex);
+            return;
+        }
+    }
+    if (g_intl_cached_count < DL_INTL_CACHE_SIZE) {
+        snprintf(g_intl_cached_domains[g_intl_cached_count],
+                 sizeof(g_intl_cached_domains[0]), "%s", domain);
+        g_intl_cached_count++;
+    }
+    pthread_mutex_unlock(&g_intl_mutex);
+}
+
+static void dl_ensure_textdomain_mapped(const char *domainname) {
+    if (t_in_intl) return;
+    t_in_intl = 1;
+
+    char *(*orig_bind)(const char *, const char *) = dl_orig_bindtextdomain();
+    char *(*orig_td)(const char *) = dl_orig_textdomain();
+    const char *dom = domainname;
+    if ((!dom || !dom[0]) && orig_td) {
+        dom = orig_td(NULL);
+    }
+
+    if (orig_bind && dom && dom[0] && !dl_domain_already_cached(dom)) {
+        init_ddnatv_hook();
+        if (g_ddnatv_root[0] != '\0') {
+            const char *cur = orig_bind(dom, NULL);
+            size_t rlen = strlen(g_ddnatv_root);
+            if (cur && cur[0] == '/' &&
+                !(strncmp(cur, g_ddnatv_root, rlen) == 0 && (cur[rlen] == '/' || cur[rlen] == '\0'))) {
+                char mapped[PATH_MAX];
+                const char *host_dir = dl_resolve_locale_dir(dom, cur, mapped, sizeof(mapped));
+                if (host_dir && host_dir[0] != '\0') {
+                    orig_bind(dom, host_dir);
+                }
+            }
+            dl_cache_domain(dom);
+        }
+    }
+
+    // Also map glibc's built-in "libc" domain once so strerror()/perror() localize too.
+    if (orig_bind && !dl_domain_already_cached("libc")) {
+        init_ddnatv_hook();
+        if (g_ddnatv_root[0] != '\0') {
+            const char *cur = orig_bind("libc", NULL);
+            if (cur && strcmp(cur, "/usr/share/locale") == 0) {
+                char mapped[PATH_MAX];
+                const char *host_dir = dl_resolve_locale_dir("libc", cur, mapped, sizeof(mapped));
+                if (host_dir && host_dir[0] != '\0') {
+                    orig_bind("libc", host_dir);
+                }
+            }
+            dl_cache_domain("libc");
+        }
+    }
+
+    t_in_intl = 0;
+}
+
+char *bindtextdomain(const char *domainname, const char *dirname) {
+    char *(*orig)(const char *, const char *) = dl_orig_bindtextdomain();
+    if (!orig) return NULL;
+    if (dirname && dirname[0] == '/' && !t_in_intl) {
+        t_in_intl = 1;
+        char mapped[PATH_MAX];
+        const char *host_dir = dl_resolve_locale_dir(domainname, dirname, mapped, sizeof(mapped));
+        char *ret = orig(domainname, host_dir);
+        if (domainname && domainname[0]) dl_cache_domain(domainname);
+        t_in_intl = 0;
+        return ret;
+    }
+    return orig(domainname, dirname);
 }
 
 char *textdomain(const char *domainname) {
-    static char *(*orig_textdomain)(const char *) = NULL;
-    static char *(*orig_bindtextdomain)(const char *, const char *) = NULL;
-    if (!orig_textdomain) {
-        orig_textdomain = (char *(*)(const char *))dlsym(RTLD_NEXT, "textdomain");
-    }
-    if (!orig_bindtextdomain) {
-        orig_bindtextdomain = (char *(*)(const char *, const char *))dlsym(RTLD_NEXT, "bindtextdomain");
-    }
-    if (!orig_textdomain) return NULL;
-    char *res = orig_textdomain(domainname);
-    if (domainname && domainname[0] != '\0' && orig_bindtextdomain) {
-        init_ddnatv_hook();
-        if (g_ddnatv_root[0] != '\0') {
-            char mapped[PATH_MAX];
-            const char *host_dir = rewrite_path("/usr/share/locale", mapped, sizeof(mapped));
-            if (host_dir && host_dir[0] != '\0') {
-                const char *cur = orig_bindtextdomain(domainname, NULL);
-                if (cur && strcmp(cur, "/usr/share/locale") == 0) {
-                    orig_bindtextdomain(domainname, host_dir);
-                }
-                const char *libc_cur = orig_bindtextdomain("libc", NULL);
-                if (libc_cur && strcmp(libc_cur, "/usr/share/locale") == 0) {
-                    orig_bindtextdomain("libc", host_dir);
-                }
-            }
-        }
+    char *(*orig)(const char *) = dl_orig_textdomain();
+    if (!orig) return NULL;
+    char *res = orig(domainname);
+    if (domainname && domainname[0] != '\0') {
+        dl_ensure_textdomain_mapped(domainname);
     }
     return res;
+}
+
+char *dcgettext(const char *domainname, const char *msgid, int category) {
+    static char *(*orig)(const char *, const char *, int) = NULL;
+    if (!orig) orig = (char *(*)(const char *, const char *, int))dlsym(RTLD_NEXT, "dcgettext");
+    if (!orig) return (char *)msgid;
+    dl_ensure_textdomain_mapped(domainname);
+    return orig(domainname, msgid, category);
+}
+
+char *__dcgettext(const char *domainname, const char *msgid, int category) {
+    return dcgettext(domainname, msgid, category);
+}
+
+char *dgettext(const char *domainname, const char *msgid) {
+    static char *(*orig)(const char *, const char *) = NULL;
+    if (!orig) orig = (char *(*)(const char *, const char *))dlsym(RTLD_NEXT, "dgettext");
+    if (!orig) return (char *)msgid;
+    dl_ensure_textdomain_mapped(domainname);
+    return orig(domainname, msgid);
+}
+
+char *__dgettext(const char *domainname, const char *msgid) {
+    return dgettext(domainname, msgid);
+}
+
+char *gettext(const char *msgid) {
+    static char *(*orig)(const char *) = NULL;
+    if (!orig) orig = (char *(*)(const char *))dlsym(RTLD_NEXT, "gettext");
+    if (!orig) return (char *)msgid;
+    dl_ensure_textdomain_mapped(NULL);
+    return orig(msgid);
+}
+
+char *dcngettext(const char *domainname, const char *msgid1, const char *msgid2,
+                 unsigned long int n, int category) {
+    static char *(*orig)(const char *, const char *, const char *, unsigned long int, int) = NULL;
+    if (!orig) {
+        orig = (char *(*)(const char *, const char *, const char *, unsigned long int, int))
+            dlsym(RTLD_NEXT, "dcngettext");
+    }
+    if (!orig) return (char *)(n == 1 ? msgid1 : msgid2);
+    dl_ensure_textdomain_mapped(domainname);
+    return orig(domainname, msgid1, msgid2, n, category);
+}
+
+char *dngettext(const char *domainname, const char *msgid1, const char *msgid2,
+                unsigned long int n) {
+    static char *(*orig)(const char *, const char *, const char *, unsigned long int) = NULL;
+    if (!orig) {
+        orig = (char *(*)(const char *, const char *, const char *, unsigned long int))
+            dlsym(RTLD_NEXT, "dngettext");
+    }
+    if (!orig) return (char *)(n == 1 ? msgid1 : msgid2);
+    dl_ensure_textdomain_mapped(domainname);
+    return orig(domainname, msgid1, msgid2, n);
+}
+
+char *ngettext(const char *msgid1, const char *msgid2, unsigned long int n) {
+    static char *(*orig)(const char *, const char *, unsigned long int) = NULL;
+    if (!orig) {
+        orig = (char *(*)(const char *, const char *, unsigned long int))dlsym(RTLD_NEXT, "ngettext");
+    }
+    if (!orig) return (char *)(n == 1 ? msgid1 : msgid2);
+    dl_ensure_textdomain_mapped(NULL);
+    return orig(msgid1, msgid2, n);
 }
 #endif /* !DDNATV_HOST_TEST */
