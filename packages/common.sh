@@ -80,6 +80,21 @@ step_cache_dir() {
     printf '%s/steps/%s/%s' "$BUILD_CACHE_ROOT" "$pkg_name" "$step_hash"
 }
 
+# Remove a directory tree cleanly; on rootless Podman hosts, automatically fall back
+# to `podman unshare rm -rf` (no root required) if a prior build left subuid-owned files.
+safe_rm_rf() {
+    local target="$1"
+    [[ -e "$target" || -L "$target" ]] || return 0
+    if rm -rf "$target" 2>/dev/null; then
+        return 0
+    fi
+    if command -v podman >/dev/null 2>&1; then
+        podman unshare rm -rf "$target"
+        return $?
+    fi
+    rm -rf "$target"
+}
+
 # Restore a package output directory from the content-addressed cache if complete.
 try_restore_step_cache() {
     local pkg_name="$1"
@@ -90,9 +105,10 @@ try_restore_step_cache() {
 
     if [[ -f "${cache_dir}/.complete" ]]; then
         log_info "${pkg_name}: cache hit (${step_hash}) -> restoring ${out_dir}"
-        rm -rf "$out_dir"
+        safe_rm_rf "$out_dir"
         mkdir -p "$out_dir"
         cp -a "${cache_dir}/out/." "$out_dir/"
+        chmod -R u+rwX "$out_dir" 2>/dev/null || true
         return 0
     fi
     return 1
@@ -106,9 +122,10 @@ save_step_cache() {
     local cache_dir
     cache_dir="$(step_cache_dir "$pkg_name" "$step_hash")"
 
-    rm -rf "$cache_dir"
+    safe_rm_rf "$cache_dir"
     mkdir -p "${cache_dir}/out"
     cp -a "${out_dir}/." "${cache_dir}/out/"
+    chmod -R u+rwX "${cache_dir}/out" 2>/dev/null || true
     date -u +"%Y-%m-%dT%H:%M:%SZ" > "${cache_dir}/.complete"
     log_info "${pkg_name}: saved step cache (${step_hash})"
 }
@@ -176,6 +193,24 @@ container_volume_suffix() {
         return 0
     fi
     printf ''
+}
+
+# Return 0 if the container engine runs rootless (container UID 0 already maps to
+# the invoking host user, so chowning to host UID inside the container would map
+# files to an inaccessible subuid!), or 1 for rootful daemons like standard Docker.
+container_is_rootless() {
+    local engine="$1"
+    if [[ "$engine" == "podman" ]]; then
+        local rootless
+        rootless="$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null || echo true)"
+        [[ "$rootless" == "true" ]]
+        return $?
+    fi
+    if [[ "$engine" == "docker" ]]; then
+        docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -qi 'rootless'
+        return $?
+    fi
+    return 1
 }
 
 # Run a container command using the active host engine (Podman or Docker).

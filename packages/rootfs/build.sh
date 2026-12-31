@@ -43,13 +43,22 @@ fi
 if [[ "$(uname -m)" != "aarch64" && "${DROIDLINUX_IN_CONTAINER:-0}" != "1" ]]; then
     ENGINE="$(detect_container_engine)"
     VOL_SUFFIX="$(container_volume_suffix)"
+    CHOWN_UID=""
+    CHOWN_GID=""
+    # Only chown inside rootful containers (e.g., standard Docker). In rootless Podman,
+    # container UID 0 already maps to the host user; chowning to host UID maps to a subuid!
+    if ! container_is_rootless "$ENGINE"; then
+        CHOWN_UID="$(id -u)"
+        CHOWN_GID="$(id -g)"
+    fi
     log_info "Host architecture is $(uname -m); launching linux/arm64 ${ENGINE} builder for Ubuntu 26.04 rootfs..."
+    safe_rm_rf "$OUT_DIR"
     mkdir -p "$OUT_DIR"
     run_container --rm --privileged --platform linux/arm64 \
         -e DROIDLINUX_IN_CONTAINER=1 \
         -e APP_VERSION_CODE="${APP_VERSION_CODE}" \
-        -e HOST_UID="$(id -u)" \
-        -e HOST_GID="$(id -g)" \
+        -e CHOWN_UID="${CHOWN_UID}" \
+        -e CHOWN_GID="${CHOWN_GID}" \
         -v "${REPO_ROOT}:/src${VOL_SUFFIX}" \
         -w /src \
         "${UBUNTU_CONTAINER_IMAGE}" \
@@ -149,9 +158,10 @@ with open(out_path, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PY
 
-# When running inside a rootful container (e.g., Docker), ensure host-owned outputs.
-if [[ "${DROIDLINUX_IN_CONTAINER:-0}" == "1" && -n "${HOST_UID:-}" && -n "${HOST_GID:-}" && "$(id -u)" == "0" ]]; then
-    chown -R "${HOST_UID}:${HOST_GID}" "$OUT_DIR" 2>/dev/null || true
+# Ensure outputs are user-writable; only chown when running inside a rootful container.
+chmod -R u+rwX,go+rX "$OUT_DIR" 2>/dev/null || true
+if [[ "${DROIDLINUX_IN_CONTAINER:-0}" == "1" && -n "${CHOWN_UID:-}" && -n "${CHOWN_GID:-}" && "$(id -u)" == "0" ]]; then
+    chown -R "${CHOWN_UID}:${CHOWN_GID}" "$OUT_DIR" 2>/dev/null || true
 fi
 
 save_step_cache "rootfs" "$STEP_HASH" "$OUT_DIR"

@@ -117,14 +117,24 @@ if command -v "$CC_AARCH64" >/dev/null 2>&1; then
 else
     ENGINE="$(detect_container_engine)"
     VOL_SUFFIX="$(container_volume_suffix)"
+    CHOWN_UID=""
+    CHOWN_GID=""
+    # Only chown inside rootful containers (e.g., standard Docker). In rootless Podman,
+    # container UID 0 already maps directly to the invoking host user.
+    if ! container_is_rootless "$ENGINE"; then
+        CHOWN_UID="$(id -u)"
+        CHOWN_GID="$(id -g)"
+    fi
+    safe_rm_rf "$OUT_DIR"
+    mkdir -p "$OUT_DIR"
     log_info "${CC_AARCH64} not installed locally; compiling libddnatv-hook.so inside linux/arm64 ${ENGINE} container..."
     run_container --rm --platform linux/arm64 \
-        -e HOST_UID="$(id -u)" \
-        -e HOST_GID="$(id -g)" \
+        -e CHOWN_UID="${CHOWN_UID}" \
+        -e CHOWN_GID="${CHOWN_GID}" \
         -v "${WORK_DIR}/droiddeck/tools:/tools${VOL_SUFFIX}" \
         -v "${OUT_DIR}:/out${VOL_SUFFIX}" \
         "${UBUNTU_CONTAINER_IMAGE}" \
-        bash -c 'apt-get update && apt-get install -y gcc libc6-dev binutils && bash /tools/nativeguest/build.sh /out/libddnatv-hook.so gcc && chown -R "${HOST_UID}:${HOST_GID}" /out 2>/dev/null || true'
+        bash -c 'apt-get update && apt-get install -y gcc libc6-dev binutils && bash /tools/nativeguest/build.sh /out/libddnatv-hook.so gcc && chmod -R u+rwX,go+rX /out && if [ -n "${CHOWN_UID:-}" ] && [ -n "${CHOWN_GID:-}" ]; then chown -R "${CHOWN_UID}:${CHOWN_GID}" /out; fi'
 fi
 
 verify_elf_16k "${OUT_DIR}/libddnatv-hook.so"
