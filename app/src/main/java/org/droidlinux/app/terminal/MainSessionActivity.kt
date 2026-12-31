@@ -16,8 +16,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
@@ -53,10 +56,12 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -181,6 +186,9 @@ class MainSessionActivity : ComponentActivity() {
                             tabManager?.closeTab(id)
                             attachActiveSessionToView()
                         },
+                        onRenameTab = { id, newTitle ->
+                            tabManager?.renameTab(id, newTitle)
+                        },
                         onPaste = { pasteIntoActiveTab() },
                         onOpenSettings = { openSettings() },
                         onToggleCtrl = { ctrlArmed = !ctrlArmed },
@@ -210,10 +218,40 @@ class MainSessionActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        TerminalSessionService.onCloseAllRequested = null
+        TerminalSessionService.stop(this)
         tabManager?.closeAllTabs()
         networkLink?.stop()
         GuestWorkers.stopAll(this)
         super.onDestroy()
+    }
+
+    /**
+     * Closes every open terminal tab, clears the persistent notification, and exits the app.
+     * Invoked by the notification's "Close All" button or when pressing Enter on the last
+     * exited tab.
+     */
+    private fun closeAllTabsAndExit() {
+        tabManager?.closeAllTabs()
+        TerminalSessionService.stop(this)
+        finishAndRemoveTask()
+    }
+
+    /**
+     * Handles pressing Enter on a completed terminal session (`[Process completed - press Enter]`):
+     * closes the exited tab and exits the application when no other tabs remain open.
+     */
+    private fun handleExitedSessionEnter(session: com.termux.terminal.TerminalSession) {
+        val mgr = tabManager ?: return
+        val tab = mgr.findTabBySession(session) ?: mgr.activeTab
+        if (tab != null) {
+            mgr.closeTab(tab.id)
+        }
+        if (mgr.tabs.isEmpty()) {
+            closeAllTabsAndExit()
+        } else {
+            attachActiveSessionToView()
+        }
     }
 
     private fun refreshPreferences() {
@@ -225,9 +263,17 @@ class MainSessionActivity : ComponentActivity() {
     private fun initializeSessionRuntime(root: java.io.File) {
         GuestWorkers.startServer(this)
         networkLink = LinuxNetworkLinkComponent(this, root).also { it.start() }
+        TerminalSessionService.onCloseAllRequested = {
+            runOnUiThread { closeAllTabsAndExit() }
+        }
         val mgr = TerminalTabManager(
             context = this,
-            onTabsChanged = { runOnUiThread { tabsVersion++ } },
+            onTabsChanged = {
+                runOnUiThread {
+                    tabsVersion++
+                    TerminalSessionService.updateTabCount(this, tabManager?.tabs?.size ?: 0)
+                }
+            },
             onSessionOutput = { changed ->
                 runOnUiThread {
                     if (tabManager?.activeTab?.session === changed) {
@@ -374,7 +420,14 @@ class MainSessionActivity : ComponentActivity() {
         override fun isTerminalViewSelected(): Boolean = true
         override fun copyModeChanged(copyMode: Boolean) = Unit
 
-        override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: com.termux.terminal.TerminalSession?): Boolean = false
+        override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: com.termux.terminal.TerminalSession?): Boolean {
+            if (keyCode == KeyEvent.KEYCODE_ENTER && session != null && !session.isRunning) {
+                handleExitedSessionEnter(session)
+                return true
+            }
+            return false
+        }
+
         override fun onKeyUp(keyCode: Int, e: KeyEvent?): Boolean = false
         override fun onLongPress(event: MotionEvent?): Boolean = false
 
@@ -393,7 +446,13 @@ class MainSessionActivity : ComponentActivity() {
         override fun readShiftKey(): Boolean = false
         override fun readFnKey(): Boolean = false
 
-        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: com.termux.terminal.TerminalSession?): Boolean = false
+        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: com.termux.terminal.TerminalSession?): Boolean {
+            if ((codePoint == '\r'.code || codePoint == '\n'.code) && session != null && !session.isRunning) {
+                handleExitedSessionEnter(session)
+                return true
+            }
+            return false
+        }
         override fun onEmulatorSet() {
             terminalViewRef?.onScreenUpdated()
         }
@@ -424,6 +483,7 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
     onSelectTab: (Int) -> Unit,
     onNewTab: () -> Unit,
     onCloseTab: (Int) -> Unit,
+    onRenameTab: (Int, String?) -> Unit,
     onPaste: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleCtrl: () -> Unit,
@@ -433,6 +493,7 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
 ) {
     val safe = rememberSafeDeviceInsets()
     var pendingCloseTab by remember { mutableStateOf<TerminalTab?>(null) }
+    var pendingRenameTab by remember { mutableStateOf<TerminalTab?>(null) }
     var showPhoneTabSheet by remember { mutableStateOf(false) }
     var showSyncLogsDialog by remember { mutableStateOf(false) }
 
@@ -466,6 +527,7 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                         safe = safe,
                         onSelectTab = onSelectTab,
                         onNewTab = onNewTab,
+                        onRequestRenameTab = { tab -> pendingRenameTab = tab },
                         onRequestCloseTab = ::requestCloseTab,
                         onPaste = onPaste,
                         onOpenSettings = onOpenSettings,
@@ -476,6 +538,7 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                         tabCount = tabs.size,
                         safe = safe,
                         onOpenTabSwitcher = { showPhoneTabSheet = true },
+                        onRenameActiveTab = { activeTab?.let { pendingRenameTab = it } },
                         onPaste = onPaste,
                         onOpenSettings = onOpenSettings,
                     )
@@ -655,7 +718,10 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
 
     // Phone Tab Switcher Modal Bottom Sheet (clean mobile browser experience).
     if (showPhoneTabSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
         ModalBottomSheet(
             onDismissRequest = { showPhoneTabSheet = false },
             sheetState = sheetState,
@@ -738,7 +804,7 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = tab.title,
+                                            text = tab.displayTitle,
                                             style = MaterialTheme.typography.bodyLarge,
                                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (isSelected) {
@@ -761,6 +827,17 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                                     }
                                     IconButton(
                                         onClick = {
+                                            showPhoneTabSheet = false
+                                            pendingRenameTab = tab
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "Rename tab",
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
                                             if (tabs.size <= 1) showPhoneTabSheet = false
                                             requestCloseTab(tab)
                                         },
@@ -779,12 +856,52 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
         }
     }
 
+    val renameCandidate = pendingRenameTab
+    if (renameCandidate != null) {
+        var draftTitle by remember(renameCandidate.id) { mutableStateOf(renameCandidate.displayTitle) }
+        AlertDialog(
+            onDismissRequest = { pendingRenameTab = null },
+            title = { Text("Rename Tab") },
+            text = {
+                OutlinedTextField(
+                    value = draftTitle,
+                    onValueChange = { draftTitle = it },
+                    label = { Text("Tab Name") },
+                    placeholder = { Text(renameCandidate.title) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRenameTab(renameCandidate.id, draftTitle)
+                        pendingRenameTab = null
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (renameCandidate.customTitle != null) {
+                        TextButton(
+                            onClick = {
+                                onRenameTab(renameCandidate.id, null)
+                                pendingRenameTab = null
+                            },
+                        ) { Text("Reset") }
+                    }
+                    TextButton(onClick = { pendingRenameTab = null }) { Text("Cancel") }
+                }
+            },
+        )
+    }
+
     val closeCandidate = pendingCloseTab
     if (closeCandidate != null) {
         AlertDialog(
             onDismissRequest = { pendingCloseTab = null },
             title = { Text("Close Active Terminal Tab?") },
-            text = { Text("Closing '${closeCandidate.title}' will terminate any running shell process inside this tab.") },
+            text = { Text("Closing '${closeCandidate.displayTitle}' will terminate any running shell process inside this tab.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -805,12 +922,14 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
  * Displays the active tab title on the left and a browser-style tab count switcher button
  * alongside Paste and Settings actions on the right.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhoneCompactTopBar(
     activeTab: TerminalTab?,
     tabCount: Int,
     safe: SafeDeviceInsetsDp,
     onOpenTabSwitcher: () -> Unit,
+    onRenameActiveTab: () -> Unit,
     onPaste: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -840,8 +959,8 @@ private fun PhoneCompactTopBar(
             Text(
                 text = when {
                     activeTab == null -> "DroidLinux"
-                    activeTab.isRunning -> activeTab.title
-                    else -> "${activeTab.title} (exited)"
+                    activeTab.isRunning -> activeTab.displayTitle
+                    else -> "${activeTab.displayTitle} (exited)"
                 },
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
@@ -850,7 +969,10 @@ private fun PhoneCompactTopBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(onClick = onOpenTabSwitcher),
+                    .combinedClickable(
+                        onClick = onOpenTabSwitcher,
+                        onLongClick = onRenameActiveTab,
+                    ),
             )
             Spacer(modifier = Modifier.width(6.dp))
 
@@ -893,6 +1015,7 @@ private fun PhoneCompactTopBar(
 /**
  * Browser-style horizontal tab strip for Tablets and large screens (`>= 600dp`).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LargeScreenBrowserTabBar(
     tabs: List<TerminalTab>,
@@ -900,6 +1023,7 @@ private fun LargeScreenBrowserTabBar(
     safe: SafeDeviceInsetsDp,
     onSelectTab: (Int) -> Unit,
     onNewTab: () -> Unit,
+    onRequestRenameTab: (TerminalTab) -> Unit,
     onRequestCloseTab: (TerminalTab) -> Unit,
     onPaste: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -941,9 +1065,12 @@ private fun LargeScreenBrowserTabBar(
 
                     Surface(
                         modifier = Modifier
-                            .widthIn(min = 120.dp, max = 220.dp)
+                            .widthIn(min = 120.dp, max = 240.dp)
                             .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                            .clickable { onSelectTab(tab.id) },
+                            .combinedClickable(
+                                onClick = { onSelectTab(tab.id) },
+                                onLongClick = { onRequestRenameTab(tab) },
+                            ),
                         shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
                         color = bg,
                     ) {
@@ -959,7 +1086,7 @@ private fun LargeScreenBrowserTabBar(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (tab.isRunning) tab.title else "${tab.title} (exited)",
+                                text = if (tab.isRunning) tab.displayTitle else "${tab.displayTitle} (exited)",
                                 color = fg,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -967,6 +1094,18 @@ private fun LargeScreenBrowserTabBar(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
+                            if (selected) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Rename tab",
+                                    tint = fg,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onRequestRenameTab(tab) },
+                                )
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Rounded.Close,

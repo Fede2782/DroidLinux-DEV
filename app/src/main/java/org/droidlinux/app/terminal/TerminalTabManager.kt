@@ -15,6 +15,7 @@ import org.droidlinux.app.runtime.DroidLinuxPrefs
 import org.droidlinux.app.runtime.LinuxRuntime
 import org.droidlinux.app.runtime.NativeGuest
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Represents one live or exited PTY tab in the Milestone 1 Multi-Tab Terminal. */
@@ -22,8 +23,13 @@ data class TerminalTab(
     val id: Int,
     val session: TerminalSession,
     val title: String,
+    val customTitle: String? = null,
     val isRunning: Boolean = true,
-)
+) {
+    /** User-chosen tab label when renamed, otherwise the dynamic shell/default title. */
+    val displayTitle: String
+        get() = customTitle?.takeIf { it.isNotBlank() } ?: title
+}
 
 /**
  * Manages concurrent PTY shell tabs running Ubuntu 26.04 LTS `/bin/bash --login`
@@ -67,6 +73,12 @@ class TerminalTabManager(
         val guestHome = "/home/$username"
         val hostHome = File(root, "home/$username").apply { mkdirs() }
 
+        val tabId = idCounter.getAndIncrement()
+        // Unique per-tab session token used by DroidLinux sudo so every new terminal tab
+        // has its own independent password timeout (matching official sudo tty_tickets).
+        val tabSessionToken = "tab-${tabId}-${UUID.randomUUID().toString().take(8)}"
+        val tabExtraEnv = mapOf("DROIDLINUX_SESSION_ID" to tabSessionToken)
+
         val (command, envMap) = if (NativeGuest.shouldUseNative(context, root)) {
             val bashGuest = if (File(root, "usr/bin/bash").isFile) "/usr/bin/bash" else "/bin/bash"
             val cmd = NativeGuest.buildNativeCommand(root, bashGuest, listOf("--login"))
@@ -75,6 +87,7 @@ class TerminalTabManager(
                 root = root,
                 guestProgram = bashGuest,
                 asRoot = false,
+                extraEnv = tabExtraEnv,
             )
             cmd to env
         } else {
@@ -84,10 +97,10 @@ class TerminalTabManager(
                 guestArgv = listOf("/bin/bash", "--login"),
                 cwd = guestHome,
                 asRoot = false,
+                extraEnv = tabExtraEnv,
             )
         }
 
-        val tabId = idCounter.getAndIncrement()
         val defaultTitle = "$username@$hostname"
         val envArray = envMap.entries.map { "${it.key}=${it.value}" }.toTypedArray()
 
@@ -160,6 +173,22 @@ class TerminalTabManager(
             onTabsChanged()
         }
     }
+
+    /**
+     * Renames a tab to [newTitle]. Passing null or a blank string clears the custom name
+     * and restores the automatic terminal title.
+     */
+    fun renameTab(tabId: Int, newTitle: String?) {
+        val cleaned = newTitle?.trim()?.take(48)?.ifBlank { null }
+        updateTab(tabId) { tab ->
+            tab.session.mSessionName = cleaned ?: tab.title
+            tab.copy(customTitle = cleaned)
+        }
+    }
+
+    /** Returns the [TerminalTab] owning [session], or null if already closed. */
+    fun findTabBySession(session: TerminalSession?): TerminalTab? =
+        if (session == null) null else tabList.firstOrNull { it.session === session }
 
     fun closeTab(tabId: Int) {
         val idx = tabList.indexOfFirst { it.id == tabId }

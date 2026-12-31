@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -51,11 +53,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,8 +77,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -577,15 +578,21 @@ private fun SettingsScreen(
                             }
                             Text("${fontSizeSp}sp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         }
+                        val fontSliderState = remember {
+                            SliderState(
+                                value = fontSizeSp.toFloat(),
+                                steps = 13,
+                                trackRange = 10f..24f,
+                            )
+                        }
                         Slider(
-                            value = fontSizeSp.toFloat(),
+                            state = fontSliderState,
                             onValueChange = { next ->
                                 val rounded = next.roundToInt().coerceIn(10, 24)
+                                fontSliderState.value = rounded.toFloat()
                                 fontSizeSp = rounded
                                 DroidLinuxPrefs.setTerminalFontSizeSp(context, rounded)
                             },
-                            valueRange = 10f..24f,
-                            steps = 13,
                         )
                     }
                     ExpressiveSwitchItem(
@@ -838,9 +845,11 @@ private fun ChangePasswordDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    var pw by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf("") }
+    val pwState = rememberTextFieldState()
+    val confirmState = rememberTextFieldState()
     var visible by remember { mutableStateOf(false) }
+    val pw = pwState.text.toString()
+    val confirm = confirmState.text.toString()
     val error = if (pw.isNotEmpty() || confirm.isNotEmpty()) {
         UserProvisioner.validatePassword(pw, confirm)
     } else {
@@ -852,13 +861,11 @@ private fun ChangePasswordDialog(
         title = { Text("Change Password ($username)") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val visual = if (visible) VisualTransformation.None else PasswordVisualTransformation()
-                OutlinedTextField(
-                    value = pw,
-                    onValueChange = { pw = it },
+                val mode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped
+                OutlinedSecureTextField(
+                    state = pwState,
                     label = { Text("New Password") },
-                    singleLine = true,
-                    visualTransformation = visual,
+                    textObfuscationMode = mode,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     trailingIcon = {
                         IconButton(onClick = { visible = !visible }) {
@@ -866,14 +873,12 @@ private fun ChangePasswordDialog(
                         }
                     },
                 )
-                OutlinedTextField(
-                    value = confirm,
-                    onValueChange = { confirm = it },
+                OutlinedSecureTextField(
+                    state = confirmState,
                     label = { Text("Confirm Password") },
-                    singleLine = true,
                     isError = error != null,
                     supportingText = { if (error != null) Text(error) },
-                    visualTransformation = visual,
+                    textObfuscationMode = mode,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
             }
@@ -896,8 +901,9 @@ private fun AttachUbuntuProDialog(
     onOpenDashboard: () -> Unit,
     onAttach: (String) -> Unit,
 ) {
-    var token by remember { mutableStateOf("") }
+    val tokenState = rememberTextFieldState()
     var visible by remember { mutableStateOf(false) }
+    val token = tokenState.text.toString()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -908,12 +914,10 @@ private fun AttachUbuntuProDialog(
                     text = "Enables exclusively esm-infra and esm-apps for 10 years of userspace security updates (livepatch is never enabled). The token is shredded immediately after attaching.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                OutlinedTextField(
-                    value = token,
-                    onValueChange = { token = it },
+                OutlinedSecureTextField(
+                    state = tokenState,
                     label = { Text("Ubuntu Pro Token") },
-                    singleLine = true,
-                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
                     trailingIcon = {
                         IconButton(onClick = { visible = !visible }) {
                             Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)

@@ -3,10 +3,12 @@
 <!-- Copyright (C) 2026 Fede2782 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Milestone 1 permissions only: networking, notification status, battery optimization prompt -->
+    <!-- Milestone 1 permissions only: networking, foreground session notification, battery prompt -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
@@ -69,6 +71,16 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Persistent session notification service ("X terminal tabs open" + Close All) -->
+        <service
+            android:name=".terminal.TerminalSessionService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Active Linux terminal session status notification and lifecycle management" />
+        </service>
 
         <!-- Phantom-process bypass worker pool (:g0..:g127) -->
         <service

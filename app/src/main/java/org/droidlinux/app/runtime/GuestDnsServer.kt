@@ -281,6 +281,9 @@ internal class GuestDnsServer private constructor(
             val done = CountDownLatch(1)
             val reply = AtomicReference<ByteArray?>()
             val cancel = CancellationSignal()
+            // DnsResolver.getInstance() is the sole API on Android 15-16 (API 35-36);
+            // DnsResolver(Context, Looper) was only introduced in API 37.
+            @Suppress("DEPRECATION")
             DnsResolver.getInstance().rawQuery(
                 null,
                 query,

@@ -28,6 +28,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -53,6 +57,7 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,8 +77,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
@@ -191,13 +194,13 @@ private fun SetupWizardHost(
     var fullName by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var usernameEditedManually by remember { mutableStateOf(false) }
-    var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
+    val confirmPasswordState = rememberTextFieldState()
     var showPassword by remember { mutableStateOf(false) }
     var sudoRequirePassword by remember { mutableStateOf(true) }
 
     // Step 4: Ubuntu Pro (optional)
-    var proToken by remember { mutableStateOf("") }
+    val proTokenState = rememberTextFieldState()
     var showProToken by remember { mutableStateOf(false) }
 
     // Step 5: Provisioning progress & expandable live logs
@@ -259,7 +262,7 @@ private fun SetupWizardHost(
                         rootDir = root,
                         fullNameRaw = cleanFullName,
                         username = username.trim(),
-                        passwordChars = password.toCharArray(),
+                        passwordChars = passwordState.text.toString().toCharArray(),
                         sudoRequirePassword = sudoRequirePassword,
                     )
                     DroidLinuxPrefs.saveUserAccount(
@@ -269,8 +272,10 @@ private fun SetupWizardHost(
                         sudoRequirePassword = sudoRequirePassword,
                     )
                     // Clear in-memory password state once hashed to /etc/shadow.
-                    password = ""
-                    confirmPassword = ""
+                    withContext(Dispatchers.Main) {
+                        passwordState.clearText()
+                        confirmPasswordState.clearText()
+                    }
 
                     // Phase 4b: Sync Android per-app language, install Ubuntu language packs,
                     // configure /etc/default/keyboard, generate unpacked locales, and apply tzdata.
@@ -288,7 +293,7 @@ private fun SetupWizardHost(
                     }
 
                     // Phase 5: Optional Ubuntu Pro attachment (exclusively esm-infra & esm-apps).
-                    val trimmedToken = proToken.trim()
+                    val trimmedToken = proTokenState.text.toString().trim()
                     if (trimmedToken.isNotEmpty()) {
                         provisioningProgress = 0.94f
                         provisioningStatus = "Attaching Ubuntu Pro (esm-infra & esm-apps)…"
@@ -297,7 +302,7 @@ private fun SetupWizardHost(
                             appendSetupLog(line)
                         }
                         proAttachResult = status
-                        proToken = ""
+                        withContext(Dispatchers.Main) { proTokenState.clearText() }
                     }
 
                     DroidLinuxPrefs.setSetupComplete(context, true)
@@ -394,10 +399,8 @@ private fun SetupWizardHost(
                             username = normalized
                             usernameEditedManually = normalized.isNotEmpty()
                         },
-                        password = password,
-                        onPasswordChange = { password = it },
-                        confirmPassword = confirmPassword,
-                        onConfirmPasswordChange = { confirmPassword = it },
+                        passwordState = passwordState,
+                        confirmPasswordState = confirmPasswordState,
                         showPassword = showPassword,
                         onToggleShowPassword = { showPassword = !showPassword },
                         sudoRequirePassword = sudoRequirePassword,
@@ -405,8 +408,7 @@ private fun SetupWizardHost(
                     )
 
                     3 -> UbuntuProStep(
-                        token = proToken,
-                        onTokenChange = { proToken = it },
+                        tokenState = proTokenState,
                         showToken = showProToken,
                         onToggleShowToken = { showProToken = !showProToken },
                         onOpenDashboard = {
@@ -437,9 +439,13 @@ private fun SetupWizardHost(
             if (step < 4) {
                 val canAdvance = when (step) {
                     2 -> UserProvisioner.validateUsername(username.trim()) == null &&
-                        UserProvisioner.validatePassword(password, confirmPassword) == null
+                        UserProvisioner.validatePassword(
+                            passwordState.text.toString(),
+                            confirmPasswordState.text.toString(),
+                        ) == null
                     else -> true
                 }
+                val hasProToken = proTokenState.text.toString().trim().isNotEmpty()
 
                 Column(
                     modifier = Modifier
@@ -462,17 +468,17 @@ private fun SetupWizardHost(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = if (proToken.trim().isNotEmpty()) "Attach & Install" else "Install & Start",
+                                    text = if (hasProToken) "Attach & Install" else "Install & Start",
                                     maxLines = 1,
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
 
-                            if (proToken.trim().isNotEmpty()) {
+                            if (hasProToken) {
                                 OutlinedButton(
                                     onClick = {
-                                        proToken = ""
+                                        proTokenState.clearText()
                                         step = 4
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -482,7 +488,7 @@ private fun SetupWizardHost(
                             } else {
                                 FilledTonalButton(
                                     onClick = {
-                                        proToken = ""
+                                        proTokenState.clearText()
                                         step = 4
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -631,16 +637,16 @@ private fun UserAccountStep(
     onFullNameChange: (String) -> Unit,
     username: String,
     onUsernameChange: (String) -> Unit,
-    password: String,
-    onPasswordChange: (String) -> Unit,
-    confirmPassword: String,
-    onConfirmPasswordChange: (String) -> Unit,
+    passwordState: TextFieldState,
+    confirmPasswordState: TextFieldState,
     showPassword: Boolean,
     onToggleShowPassword: () -> Unit,
     sudoRequirePassword: Boolean,
     onSudoRequirePasswordChange: (Boolean) -> Unit,
 ) {
     val usernameError = UserProvisioner.validateUsername(username.trim())
+    val password = passwordState.text.toString()
+    val confirmPassword = confirmPasswordState.text.toString()
     val passwordError = if (password.isNotEmpty() || confirmPassword.isNotEmpty()) {
         UserProvisioner.validatePassword(password, confirmPassword)
     } else {
@@ -687,13 +693,11 @@ private fun UserAccountStep(
         modifier = Modifier.fillMaxWidth(),
     )
 
-    val visual = if (showPassword) VisualTransformation.None else PasswordVisualTransformation()
-    OutlinedTextField(
-        value = password,
-        onValueChange = onPasswordChange,
+    val obfuscationMode = if (showPassword) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped
+    OutlinedSecureTextField(
+        state = passwordState,
         label = { Text("Password") },
-        singleLine = true,
-        visualTransformation = visual,
+        textObfuscationMode = obfuscationMode,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         trailingIcon = {
             IconButton(onClick = onToggleShowPassword) {
@@ -706,14 +710,12 @@ private fun UserAccountStep(
         modifier = Modifier.fillMaxWidth(),
     )
 
-    OutlinedTextField(
-        value = confirmPassword,
-        onValueChange = onConfirmPasswordChange,
+    OutlinedSecureTextField(
+        state = confirmPasswordState,
         label = { Text("Confirm Password") },
-        singleLine = true,
         isError = passwordError != null,
         supportingText = { if (passwordError != null) Text(passwordError) },
-        visualTransformation = visual,
+        textObfuscationMode = obfuscationMode,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         modifier = Modifier.fillMaxWidth(),
     )
@@ -741,8 +743,7 @@ private fun UserAccountStep(
 
 @Composable
 private fun UbuntuProStep(
-    token: String,
-    onTokenChange: (String) -> Unit,
+    tokenState: TextFieldState,
     showToken: Boolean,
     onToggleShowToken: () -> Unit,
     onOpenDashboard: () -> Unit,
@@ -764,13 +765,11 @@ private fun UbuntuProStep(
         icon = Icons.Rounded.VerifiedUser,
     )
 
-    OutlinedTextField(
-        value = token,
-        onValueChange = onTokenChange,
+    OutlinedSecureTextField(
+        state = tokenState,
         label = { Text("Ubuntu Pro Token (optional)") },
         placeholder = { Text("Paste token or tap Skip for now") },
-        singleLine = true,
-        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+        textObfuscationMode = if (showToken) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
         trailingIcon = {
             IconButton(onClick = onToggleShowToken) {
                 Icon(
