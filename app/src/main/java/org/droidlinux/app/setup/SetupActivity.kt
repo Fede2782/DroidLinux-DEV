@@ -185,9 +185,10 @@ private fun SetupWizardHost(
         batteryUnrestricted = isIgnoringBatteryOptimizations(context)
     }
 
-    // Step 3: User account fields
+    // Step 3: User account fields (username auto-derived from first word of Full Name until edited)
     var fullName by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("linux") }
+    var username by remember { mutableStateOf("") }
+    var usernameEditedManually by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -347,9 +348,18 @@ private fun SetupWizardHost(
 
                     2 -> UserAccountStep(
                         fullName = fullName,
-                        onFullNameChange = { fullName = it },
+                        onFullNameChange = { nextName ->
+                            fullName = nextName
+                            if (!usernameEditedManually) {
+                                username = UserProvisioner.deriveUsernameFromFullName(nextName)
+                            }
+                        },
                         username = username,
-                        onUsernameChange = { username = it.lowercase() },
+                        onUsernameChange = { nextUser ->
+                            val normalized = nextUser.lowercase()
+                            username = normalized
+                            usernameEditedManually = normalized.isNotEmpty()
+                        },
                         password = password,
                         onPasswordChange = { password = it },
                         confirmPassword = confirmPassword,
@@ -391,44 +401,86 @@ private fun SetupWizardHost(
             // Bottom wizard navigation bar (hidden during active provisioning once launched).
             if (step < 4) {
                 Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (step > 0) {
-                        OutlinedButton(onClick = { step-- }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                val canAdvance = when (step) {
+                    2 -> UserProvisioner.validateUsername(username.trim()) == null &&
+                        UserProvisioner.validatePassword(password, confirmPassword) == null
+                    else -> true
+                }
+
+                if (step == 3) {
+                    // Stack Step 4 (Ubuntu Pro) actions vertically so all buttons have uniform
+                    // height, single-line labels, and crisp alignment on every screen width.
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            enabled = canAdvance,
+                            onClick = { step = 4 },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = if (proToken.trim().isNotEmpty()) "Attach & Install" else "Install & Start",
+                                maxLines = 1,
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Back")
+                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
-                    } else {
-                        Spacer(modifier = Modifier.width(1.dp))
-                    }
 
-                    val canAdvance = when (step) {
-                        2 -> UserProvisioner.validateUsername(username.trim()) == null &&
-                            UserProvisioner.validatePassword(password, confirmPassword) == null
-                        else -> true
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (step == 3) {
-                            TextButton(
+                        if (proToken.trim().isNotEmpty()) {
+                            OutlinedButton(
                                 onClick = {
                                     proToken = ""
                                     step = 4
                                 },
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Skip for now")
+                                Text("Skip Ubuntu Pro & Install", maxLines = 1)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = {
+                                    proToken = ""
+                                    step = 4
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Skip for now", maxLines = 1)
+                            }
+                        }
+
+                        TextButton(
+                            onClick = { step-- },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Back", maxLines = 1)
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (step > 0) {
+                            OutlinedButton(
+                                onClick = { step-- },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Back", maxLines = 1)
                             }
                         }
 
                         Button(
                             enabled = canAdvance,
                             onClick = { step++ },
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Text(if (step == 3) "Install & Start" else "Continue")
+                            Text("Continue", maxLines = 1)
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
@@ -567,7 +619,7 @@ private fun UserAccountStep(
         value = fullName,
         onValueChange = onFullNameChange,
         label = { Text("Full Name") },
-        placeholder = { Text("e.g. Alex Rivera") },
+        placeholder = { Text("e.g. Marco Rossi") },
         leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
@@ -577,9 +629,16 @@ private fun UserAccountStep(
         value = username,
         onValueChange = onUsernameChange,
         label = { Text("Username") },
-        isError = usernameError != null,
+        placeholder = { Text("Auto-filled from Full Name (e.g. marco)") },
+        isError = username.isNotEmpty() && usernameError != null,
         supportingText = {
-            Text(usernameError ?: "Home directory: /home/${username.trim()}")
+            Text(
+                when {
+                    username.isEmpty() -> "Auto-filled from the first word of Full Name"
+                    usernameError != null -> usernameError
+                    else -> "Home directory: /home/${username.trim()}"
+                },
+            )
         },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),

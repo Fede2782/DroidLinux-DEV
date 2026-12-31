@@ -446,7 +446,7 @@ private fun SettingsScreen(
                         title = "Synced Linux Environment",
                         subtitle = buildString {
                             append("Locale: ").append(localeConfig.posixLocale)
-                            append(" (").append(localeConfig.languagePackPackages.joinToString(", ")).append(")\n")
+                            append(" (check-language-support -l ").append(localeConfig.checkLanguageSupportCode).append(")\n")
                             append("Keyboard: ").append(localeConfig.xkbLayout)
                             if (localeConfig.xkbVariant.isNotEmpty()) append(" (").append(localeConfig.xkbVariant).append(")")
                             append(" • Timezone: ").append(localeConfig.timezoneId)
@@ -460,7 +460,7 @@ private fun SettingsScreen(
                     ExpressiveSettingItem(
                         title = "Install Language Pack & Sync Now",
                         subtitle = if (rootfsReady) {
-                            "Installs Ubuntu language packages and updates /etc/default/locale, /etc/default/keyboard, and tzdata"
+                            "Installs packages via check-language-support and updates locale, keyboard, and tzdata"
                         } else {
                             "Complete Setup first"
                         },

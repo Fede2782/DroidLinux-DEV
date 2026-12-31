@@ -42,6 +42,7 @@ apt-get install -y \
     gzip \
     iproute2 \
     iputils-ping \
+    language-selector-common \
     less \
     locales \
     login \

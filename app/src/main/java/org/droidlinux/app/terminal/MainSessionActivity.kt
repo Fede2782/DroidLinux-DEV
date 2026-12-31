@@ -3,7 +3,6 @@
 
 package org.droidlinux.app.terminal
 
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -16,11 +15,13 @@ import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,15 +44,18 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,8 +95,11 @@ import org.droidlinux.app.ui.rememberSafeDevicePadding
  * Main DroidLinux Milestone 1 activity:
  *  - Routes to [SetupActivity] on first boot.
  *  - Gracefully displays [MissingAssetsScreen] if required rootfs or native libraries are absent.
- *  - Otherwise launches directly into the Multi-Tab Ubuntu 26.04 LTS Terminal logged in as
- *    `<username>` at `/home/<username>`, with strict cutout & rounded-corner safe insets.
+ *  - Otherwise launches directly into the adaptive Multi-Tab Ubuntu 26.04 LTS Terminal logged in
+ *    as `<username>` at `/home/<username>`, with strict cutout & rounded-corner safe insets:
+ *      * Tablets / large screens (`>= 600dp`): browser-style top tab strip.
+ *      * Phones (`< 600dp`): clean header with active tab title + tab-switcher button opening
+ *        a Material 3 bottom sheet to switch, create, or close tabs.
  */
 class MainSessionActivity : ComponentActivity() {
     private var networkLink: LinuxNetworkLinkComponent? = null
@@ -104,7 +114,9 @@ class MainSessionActivity : ComponentActivity() {
     private var altArmed by mutableStateOf(false)
     private var assetReport by mutableStateOf<AssetCheckReport?>(null)
     private var localeSyncBanner by mutableStateOf<String?>(null)
-    @Volatile private var localeSyncInFlight = false
+
+    @Volatile
+    private var localeSyncInFlight = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -186,7 +198,7 @@ class MainSessionActivity : ComponentActivity() {
         super.onResume()
         refreshPreferences()
         terminalViewRef?.let { view ->
-            applyFontSize(view, fontSizeSp)
+            applyFontSizeAndTypeface(view, fontSizeSp)
         }
         syncLocaleIfChanged()
     }
@@ -226,8 +238,9 @@ class MainSessionActivity : ComponentActivity() {
     }
 
     /**
-     * Automatically installs matching Ubuntu language packs and reconfigures keyboard/tzdata
-     * whenever the user changes DroidLinux's Android 13+ per-app language or device timezone.
+     * Automatically installs matching Ubuntu language packs (`check-language-support`) and
+     * reconfigures keyboard/tzdata whenever DroidLinux's Android 13+ per-app language or
+     * device timezone changes.
      */
     private fun syncLocaleIfChanged() {
         if (localeSyncInFlight || !LinuxRuntime.isInstalled(this)) return
@@ -255,17 +268,27 @@ class MainSessionActivity : ComponentActivity() {
     private fun attachActiveSessionToView() {
         val view = terminalViewRef ?: return
         val session = tabManager?.activeTab?.session ?: return
+        applyFontSizeAndTypeface(view, fontSizeSp)
         if (view.currentSession !== session) {
             view.attachSession(session)
         }
-        applyFontSize(view, fontSizeSp)
         view.onScreenUpdated()
         view.requestFocus()
     }
 
-    private fun applyFontSize(view: TerminalView, sp: Int) {
-        val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp.toFloat(), resources.displayMetrics).toInt()
+    /**
+     * Initializes Termux's [TerminalView] renderer safely: `setTextSize()` MUST be called
+     * BEFORE `setTypeface()`, because `TerminalView.setTypeface()` reads `mRenderer.mTextSize`
+     * and throws a NullPointerException if `mRenderer` has not been created yet.
+     */
+    internal fun applyFontSizeAndTypeface(view: TerminalView, sp: Int) {
+        val px = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            sp.toFloat(),
+            resources.displayMetrics,
+        ).toInt().coerceAtLeast(12)
         view.setTextSize(px)
+        view.setTypeface(Typeface.MONOSPACE)
     }
 
     private fun pasteIntoActiveTab() {
@@ -286,7 +309,7 @@ class MainSessionActivity : ComponentActivity() {
             if (next != fontSizeSp) {
                 fontSizeSp = next
                 DroidLinuxPrefs.setTerminalFontSizeSp(this@MainSessionActivity, next)
-                terminalViewRef?.let { applyFontSize(it, next) }
+                terminalViewRef?.let { applyFontSizeAndTypeface(it, next) }
             }
             return 1.0f
         }
@@ -295,7 +318,7 @@ class MainSessionActivity : ComponentActivity() {
             val view = terminalViewRef ?: return
             view.requestFocus()
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+            imm?.showSoftInput(view, 0)
         }
 
         override fun shouldBackButtonBeMappedToEscape(): Boolean = false
@@ -338,7 +361,7 @@ class MainSessionActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun MainSessionActivity.MultiTabTerminalScreen(
     @Suppress("UNUSED_PARAMETER") tabsVersion: Int,
@@ -361,199 +384,276 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
 ) {
     val safePadding = rememberSafeDevicePadding()
     var pendingCloseTab by remember { mutableStateOf<TerminalTab?>(null) }
+    var showPhoneTabSheet by remember { mutableStateOf(false) }
 
-    // Outer background cleanly matches the dark terminal surface behind system bars & cutouts,
+    fun requestCloseTab(tab: TerminalTab) {
+        if (tab.isRunning) {
+            pendingCloseTab = tab
+        } else {
+            onCloseTab(tab.id)
+        }
+    }
+
+    // Outer background matches the dark terminal surface behind system bars & cutouts,
     // while ALL interactive elements and PTY cells live strictly inside `safePadding`.
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = Color(0xFF101318),
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(safePadding),
         ) {
-            // 1. Material 3 Expressive Multi-Tab Bar (strictly below cutouts & rounded corners).
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                tonalElevation = 2.dp,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
+            // Adaptive breakpoint: >= 600dp renders desktop/browser-style tab strip;
+            // < 600dp renders a clean phone top bar with a dedicated Tab Switcher button.
+            val isLargeScreen = maxWidth >= 600.dp
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                // 1. Adaptive Top Bar (strictly inside cutout & rounded-corner safe insets).
+                if (isLargeScreen) {
+                    LargeScreenBrowserTabBar(
+                        tabs = tabs,
+                        activeTab = activeTab,
+                        onSelectTab = onSelectTab,
+                        onNewTab = onNewTab,
+                        onRequestCloseTab = ::requestCloseTab,
+                        onPaste = onPaste,
+                        onOpenSettings = onOpenSettings,
+                    )
+                } else {
+                    PhoneCompactTopBar(
+                        activeTab = activeTab,
+                        tabCount = tabs.size,
+                        onOpenTabSwitcher = { showPhoneTabSheet = true },
+                        onPaste = onPaste,
+                        onOpenSettings = onOpenSettings,
+                    )
+                }
+
+                // 1b. Non-intrusive locale/language-pack sync banner when Android language changes.
+                if (!localeSyncBanner.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = localeSyncBanner,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+
+                // 2. Active PTY TerminalView or Session-Ended card.
+                if (activeTab == null) {
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        tabs.forEach { tab ->
-                            val selected = tab.id == activeTab?.id
-                            val bg = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            }
-                            val fg = if (selected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(bg)
-                                    .clickable { onSelectTab(tab.id) }
-                                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = if (tab.isRunning) tab.title else "${tab.title} (exited)",
-                                    color = fg,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close tab",
-                                    tint = fg,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .clickable {
-                                            if (tab.isRunning) {
-                                                pendingCloseTab = tab
-                                            } else {
-                                                onCloseTab(tab.id)
-                                            }
-                                        },
-                                )
-                            }
-                        }
-
-                        IconButton(onClick = onNewTab, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = "New terminal tab")
-                        }
-                    }
-
-                    IconButton(onClick = onPaste, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(20.dp))
-                    }
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", modifier = Modifier.size(20.dp))
-                    }
-                }
-            }
-
-            // 1b. Non-intrusive locale/language-pack sync banner when Android language changes.
-            if (!localeSyncBanner.isNullOrBlank()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                ) {
-                    Column(
-                        modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = localeSyncBanner,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Terminal,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(48.dp),
+                            )
+                            Text(
+                                text = "No Active Terminal Tabs",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Color.White,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = onNewTab) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("New Tab")
+                                }
+                                FilledTonalButton(onClick = onOpenSettings) {
+                                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Settings")
+                                }
+                            }
+                        }
                     }
+                } else {
+                    AndroidView(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        factory = { ctx ->
+                            TerminalView(ctx, null).apply {
+                                // CRITICAL: setTextSize() MUST run before setTypeface() to initialize mRenderer!
+                                applyFontSizeAndTypeface(this, fontSizeSp)
+                                setTerminalViewClient(buildTerminalViewClient())
+                                isFocusable = true
+                                isFocusableInTouchMode = true
+                                onBindTerminalView(this)
+                            }
+                        },
+                        update = { view ->
+                            applyFontSizeAndTypeface(view, fontSizeSp)
+                            if (view.currentSession !== activeTab.session) {
+                                view.attachSession(activeTab.session)
+                            }
+                            view.onScreenUpdated()
+                        },
+                    )
+                }
+
+                // 3. Collapsible Extra-Keys Bar above the IME.
+                if (showExtraKeys && activeTab != null) {
+                    ExtraKeysBar(
+                        ctrlArmed = ctrlArmed,
+                        altArmed = altArmed,
+                        onToggleCtrl = onToggleCtrl,
+                        onToggleAlt = onToggleAlt,
+                        onSend = onSendEscapeSequence,
+                    )
                 }
             }
+        }
+    }
 
-            // 2. Active PTY TerminalView or Session-Ended card.
-            if (activeTab == null) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center,
+    // Phone Tab Switcher Modal Bottom Sheet (clean mobile browser experience).
+    if (showPhoneTabSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showPhoneTabSheet = false },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Text(
+                        text = "Terminal Tabs (${tabs.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Button(
+                        onClick = {
+                            showPhoneTabSheet = false
+                            onNewTab()
+                        },
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Terminal,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(48.dp),
-                        )
-                        Text(
-                            text = "No Active Terminal Tabs",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = onNewTab) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("New Tab")
-                            }
-                            FilledTonalButton(onClick = onOpenSettings) {
-                                Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Settings")
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("New Tab")
+                    }
+                }
+
+                if (tabs.isEmpty()) {
+                    Text(
+                        text = "No open tabs. Tap 'New Tab' to start a Linux shell.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(tabs, key = { it.id }) { tab ->
+                            val isSelected = tab.id == activeTab?.id
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable {
+                                        showPhoneTabSheet = false
+                                        onSelectTab(tab.id)
+                                    },
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Terminal,
+                                        contentDescription = null,
+                                        tint = if (isSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tab.title,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = if (tab.isRunning) "Running" else "Exited",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (tabs.size <= 1) showPhoneTabSheet = false
+                                            requestCloseTab(tab)
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Close tab",
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            } else {
-                AndroidView(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    factory = { ctx ->
-                        TerminalView(ctx, null).apply {
-                            setTypeface(Typeface.MONOSPACE)
-                            setTerminalViewClient(buildTerminalViewClient())
-                            isFocusable = true
-                            isFocusableInTouchMode = true
-                            onBindTerminalView(this)
-                        }
-                    },
-                    update = { view ->
-                        if (view.currentSession !== activeTab.session) {
-                            view.attachSession(activeTab.session)
-                        }
-                        val px = TypedValue.applyDimension(
-                            TypedValue.COMPLEX_UNIT_SP,
-                            fontSizeSp.toFloat(),
-                            view.resources.displayMetrics,
-                        ).toInt()
-                        view.setTextSize(px)
-                        view.onScreenUpdated()
-                    },
-                )
-            }
-
-            // 3. Collapsible Extra-Keys Bar above the IME.
-            if (showExtraKeys && activeTab != null) {
-                ExtraKeysBar(
-                    ctrlArmed = ctrlArmed,
-                    altArmed = altArmed,
-                    onToggleCtrl = onToggleCtrl,
-                    onToggleAlt = onToggleAlt,
-                    onSend = onSendEscapeSequence,
-                )
             }
         }
     }
@@ -576,6 +676,201 @@ private fun MainSessionActivity.MultiTabTerminalScreen(
                 TextButton(onClick = { pendingCloseTab = null }) { Text("Cancel") }
             },
         )
+    }
+}
+
+/**
+ * Clean, uncluttered Phone top bar (`< 600dp`):
+ * Displays the active tab title on the left and a browser-style tab count switcher button
+ * alongside Paste and Settings actions on the right.
+ */
+@Composable
+private fun PhoneCompactTopBar(
+    activeTab: TerminalTab?,
+    tabCount: Int,
+    onOpenTabSwitcher: () -> Unit,
+    onPaste: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Terminal,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = when {
+                    activeTab == null -> "DroidLinux"
+                    activeTab.isRunning -> activeTab.title
+                    else -> "${activeTab.title} (exited)"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenTabSwitcher),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // Browser-style tab count switcher badge button.
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenTabSwitcher),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.6f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = 32.dp)
+                        .height(30.dp)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = tabCount.toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(2.dp))
+            IconButton(onClick = onPaste, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Settings, contentDescription = "Settings", modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Browser-style horizontal tab strip for Tablets and large screens (`>= 600dp`).
+ */
+@Composable
+private fun LargeScreenBrowserTabBar(
+    tabs: List<TerminalTab>,
+    activeTab: TerminalTab?,
+    onSelectTab: (Int) -> Unit,
+    onNewTab: () -> Unit,
+    onRequestCloseTab: (TerminalTab) -> Unit,
+    onPaste: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        tonalElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 8.dp, top = 6.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                tabs.forEach { tab ->
+                    val selected = tab.id == activeTab?.id
+                    val bg = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    }
+                    val fg = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(min = 120.dp, max = 220.dp)
+                            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                            .clickable { onSelectTab(tab.id) },
+                        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+                        color = bg,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Terminal,
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (tab.isRunning) tab.title else "${tab.title} (exited)",
+                                color = fg,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close tab",
+                                tint = fg,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable { onRequestCloseTab(tab) },
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onNewTab,
+                    modifier = Modifier
+                        .padding(bottom = 2.dp)
+                        .size(34.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "New terminal tab")
+                }
+            }
+
+            Row(
+                modifier = Modifier.padding(bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onPaste, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Settings", modifier = Modifier.size(20.dp))
+                }
+            }
+        }
     }
 }
 

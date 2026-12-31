@@ -26,6 +26,15 @@ class UserProvisionerTest {
     }
 
     @Test
+    fun derivesLowercaseUsernameFromFirstWordOfFullName() {
+        assertEquals("marco", UserProvisioner.deriveUsernameFromFullName("Marco Rossi"))
+        assertEquals("elena-marie", UserProvisioner.deriveUsernameFromFullName("  Éléna-Marie Dupont  "))
+        assertEquals("fede", UserProvisioner.deriveUsernameFromFullName("Fede"))
+        assertEquals("", UserProvisioner.deriveUsernameFromFullName("Root Admin"))
+        assertEquals("", UserProvisioner.deriveUsernameFromFullName("   "))
+    }
+
+    @Test
     fun sanitizesGecosFullName() {
         assertEquals("Alex Rivera", UserProvisioner.sanitizeFullName("Alex Rivera:\n"))
         assertEquals("AlexRivera", UserProvisioner.sanitizeFullName("Alex:Rivera\r\n"))

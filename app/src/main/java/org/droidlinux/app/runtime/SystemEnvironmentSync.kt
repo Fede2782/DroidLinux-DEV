@@ -28,7 +28,9 @@ data class LinuxLocaleConfig(
     val posixLocale: String,
     /** GNU gettext `LANGUAGE` fallback chain (e.g., `it_IT:it:en_US:en`). */
     val languageEnv: String,
-    /** Ubuntu APT language-pack packages to install (e.g., `["language-pack-it", "language-pack-en"]`). */
+    /** Language code passed to Ubuntu's `check-language-support -l <code>` (e.g., `it`, `pt_BR`, `zh_CN`). */
+    val checkLanguageSupportCode: String,
+    /** Primary Ubuntu APT language-pack packages (fallback if check-language-support returns empty). */
     val languagePackPackages: List<String>,
     /** XKB keyboard model (`pc105`). */
     val xkbModel: String,
@@ -154,6 +156,14 @@ object SystemEnvironmentSync {
             "${posixBase}:${lang}:en_US:en"
         }
 
+        val checkLangCode = when {
+            lang == "zh" && (script.equals("Hant", ignoreCase = true) || country in setOf("TW", "HK", "MO")) -> "zh_TW"
+            lang == "zh" -> "zh_CN"
+            lang == "pt" && country == "BR" -> "pt_BR"
+            lang == "en" && country == "GB" -> "en_GB"
+            else -> lang
+        }
+
         val primaryPack = when {
             lang == "zh" && (script.equals("Hant", ignoreCase = true) || country in setOf("TW", "HK", "MO")) ->
                 "language-pack-zh-hant"
@@ -177,6 +187,7 @@ object SystemEnvironmentSync {
             isPerAppOverride = isPerAppOverride,
             posixLocale = posixLocale,
             languageEnv = languageEnv,
+            checkLanguageSupportCode = checkLangCode,
             languagePackPackages = languagePacks,
             xkbModel = "pc105",
             xkbLayout = xkbLayout,
@@ -329,9 +340,31 @@ object SystemEnvironmentSync {
     }
 
     /**
+     * Builds the non-interactive shell command that ensures `language-selector-common` is
+     * installed and installs all recommended language packages returned by Ubuntu's
+     * `check-language-support -l <code>` tool.
+     */
+    internal fun buildLanguageInstallCommand(config: LinuxLocaleConfig): String {
+        val code = config.checkLanguageSupportCode
+        val fallback = config.languagePackPackages.joinToString(" ")
+        return buildString {
+            append("export DEBIAN_FRONTEND=noninteractive; ")
+            append("apt-get update -qq && ")
+            append("if ! command -v check-language-support >/dev/null 2>&1; then ")
+            append("apt-get install -y --no-install-recommends language-selector-common; fi && ")
+            append("pkgs=\$(check-language-support -l ").append(code).append(" 2>/dev/null || true); ")
+            append("if [ -n \"\$pkgs\" ]; then ")
+            append("apt-get install -y --no-install-recommends \$pkgs; ")
+            append("elif [ -n \"").append(fallback).append("\" ]; then ")
+            append("apt-get install -y --no-install-recommends ").append(fallback).append("; fi")
+        }
+    }
+
+    /**
      * Full sync flow:
      *  1. Writes `/etc/default/locale`, `/etc/default/keyboard`, `/etc/timezone`, `/etc/localtime`.
-     *  2. Installs any missing Ubuntu `language-pack-*` packages via APT (elevated via [RootSpawner]).
+     *  2. Ensures `language-selector-common` is installed and installs all packages reported by
+     *     `check-language-support -l <code>` via APT (elevated via [RootSpawner]).
      *  3. Runs `locale-gen`, `update-locale`, and `dpkg-reconfigure -f noninteractive tzdata`.
      *  4. Records synced state in [DroidLinuxPrefs].
      *
@@ -357,28 +390,28 @@ object SystemEnvironmentSync {
             )
         }
 
-        // Check which Ubuntu language-pack-* packages are still missing.
-        val missingPacks = config.languagePackPackages.filterNot { pkg -> isDpkgPackageInstalled(rootDir, pkg) }
-        var packOk = missingPacks.isEmpty()
+        // Install language packages via Ubuntu's check-language-support tool (language-selector-common).
+        var packOk = false
         var warning: String? = null
+        val alreadySyncedSameTag = DroidLinuxPrefs.languagePackInstalledForTag(context) == config.bcp47Tag &&
+            isDpkgPackageInstalled(rootDir, "language-selector-common") &&
+            config.languagePackPackages.all { isDpkgPackageInstalled(rootDir, it) }
 
-        if (missingPacks.isNotEmpty()) {
-            onStatus("Installing Ubuntu language packages: ${missingPacks.joinToString(", ")}…")
-            val installScript = buildString {
-                append("export DEBIAN_FRONTEND=noninteractive; ")
-                append("apt-get update -qq && apt-get install -y --no-install-recommends ")
-                append(missingPacks.joinToString(" "))
-            }
+        if (alreadySyncedSameTag) {
+            packOk = true
+        } else {
+            onStatus("Installing Ubuntu language packages (check-language-support -l ${config.checkLanguageSupportCode})…")
+            val installScript = buildLanguageInstallCommand(config)
             val aptRes = RootSpawner.runElevated(
                 context = context,
                 guestArgv = listOf("/bin/bash", "-c", installScript),
-                timeoutSeconds = 240L,
+                timeoutSeconds = 300L,
             )
             if (aptRes.exitCode == 0) {
                 packOk = true
             } else {
                 Log.w(TAG, "Language pack install failed (exit=${aptRes.exitCode}): ${aptRes.stderr}")
-                warning = "Could not download ${missingPacks.joinToString(", ")} (offline or APT error). Local config applied; will retry when online."
+                warning = "Could not install language packages for '${config.checkLanguageSupportCode}' (offline or APT error). Local config applied; will retry when online."
             }
         }
 

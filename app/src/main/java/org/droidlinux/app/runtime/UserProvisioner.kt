@@ -7,6 +7,8 @@ import android.system.Os
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -63,6 +65,28 @@ object UserProvisioner {
             return "'$username' is a reserved system account name."
         }
         return null
+    }
+
+    /**
+     * Extracts a clean, all-lowercase Linux username from the first whitespace-separated
+     * word of [fullName] (e.g., `"Marco Rossi"` -> `"marco"`, `"Éléna Dupont"` -> `"elena"`).
+     * Returns an empty string if no valid non-reserved username can be derived.
+     */
+    fun deriveUsernameFromFullName(fullName: String): String {
+        val firstWord = fullName.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+        if (firstWord.isEmpty()) return ""
+
+        // Strip diacritics (e.g. Marco -> marco, Éléna -> elena) and lowercase.
+        val ascii = Normalizer.normalize(firstWord, Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .lowercase(Locale.ROOT)
+
+        // Keep only valid Linux username characters and strip leading digits/dashes.
+        val filtered = ascii.replace(Regex("[^a-z0-9_-]"), "")
+            .dropWhile { it !in 'a'..'z' && it != '_' }
+            .take(32)
+
+        return if (validateUsername(filtered) == null) filtered else ""
     }
 
     /**
